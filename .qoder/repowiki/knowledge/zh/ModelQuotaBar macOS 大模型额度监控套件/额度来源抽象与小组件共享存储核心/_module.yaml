@@ -1,0 +1,11 @@
+schema_version: 1
+module_path: quota_core
+title: 额度来源抽象与小组件共享存储核心
+scope:
+    - Sources/QuotaCore/
+source_files: []
+depends_on: []
+related_to:
+    - path: app
+    - path: tests
+    - path: widget

@@ -1,0 +1,11 @@
+schema_version: 1
+module_path: ""
+title: ModelQuotaBar macOS 大模型额度监控套件
+scope:
+    - README.md
+    - .gitignore
+    - Package.swift
+    - LICENSE
+source_files: []
+depends_on: []
+related_to: []

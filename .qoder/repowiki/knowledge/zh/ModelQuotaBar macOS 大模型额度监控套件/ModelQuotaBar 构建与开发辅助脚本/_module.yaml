@@ -1,0 +1,9 @@
+schema_version: 1
+module_path: scripts
+title: ModelQuotaBar 构建与开发辅助脚本
+scope:
+    - scripts/
+source_files: []
+depends_on: []
+related_to:
+    - path: tests

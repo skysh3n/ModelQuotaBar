@@ -1,0 +1,10 @@
+schema_version: 1
+module_path: app
+title: ModelQuotaBar macOS 应用主包
+scope:
+    - App/
+source_files: []
+depends_on: []
+related_to:
+    - path: quota_core
+    - path: widget

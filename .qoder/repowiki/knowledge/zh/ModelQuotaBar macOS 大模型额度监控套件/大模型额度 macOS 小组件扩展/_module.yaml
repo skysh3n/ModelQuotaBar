@@ -1,0 +1,10 @@
+schema_version: 1
+module_path: widget
+title: 大模型额度 macOS 小组件扩展
+scope:
+    - Widget/
+source_files: []
+depends_on: []
+related_to:
+    - path: app
+    - path: quota_core

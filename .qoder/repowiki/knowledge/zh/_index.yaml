@@ -1,0 +1,79 @@
+# 知识卡导出索引文件
+schema_version: 1
+locale: zh-CN
+branch: cursor/bugfix-correctness-074c
+nodes_managed: true
+exported_at: "2026-11-08T02:47:57Z"
+modules:
+    "":
+        dir_name: ModelQuotaBar macOS 大模型额度监控套件
+        title: ModelQuotaBar macOS 大模型额度监控套件
+        scope:
+            - README.md
+            - .gitignore
+            - Package.swift
+            - LICENSE
+        source_files: []
+        children:
+            - app
+            - quota_core
+            - scripts
+            - tests
+            - widget
+        depends_on: []
+        related_to: []
+    app:
+        dir_name: ModelQuotaBar macOS 应用主包
+        title: ModelQuotaBar macOS 应用主包
+        scope:
+            - App/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: quota_core
+            - path: widget
+    quota_core:
+        dir_name: 额度来源抽象与小组件共享存储核心
+        title: 额度来源抽象与小组件共享存储核心
+        scope:
+            - Sources/QuotaCore/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: app
+            - path: tests
+            - path: widget
+    scripts:
+        dir_name: ModelQuotaBar 构建与开发辅助脚本
+        title: ModelQuotaBar 构建与开发辅助脚本
+        scope:
+            - scripts/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: tests
+    tests:
+        dir_name: QuotaCore 测试套件
+        title: QuotaCore 测试套件
+        scope:
+            - Tests/QuotaCoreTests/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: quota_core
+            - path: scripts
+    widget:
+        dir_name: 大模型额度 macOS 小组件扩展
+        title: 大模型额度 macOS 小组件扩展
+        scope:
+            - Widget/
+        source_files: []
+        children: []
+        depends_on: []
+        related_to:
+            - path: app
+            - path: quota_core
