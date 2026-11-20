@@ -13,6 +13,7 @@ enum QoderTests {
         ("专属资源包的 display_labels 取 zh-CN 标题", testDisplayLabelsTitle),
         ("total_quota 不被当成第三块", testTotalQuotaNotParsedAsPackage),
         ("只有附加包时是一块", testOnlyAddonPackageIsOne),
+        ("空的专属积分包不占行", testEmptyDedicatedPackageIsDropped),
         ("两者都无时保持报错", testNoPackagesThrows),
     ])
 
@@ -167,6 +168,18 @@ enum QoderTests {
         try Expect.equal(snapshot.resourcePackages[0].label, "附加资源包")
     }
 
+    static func testEmptyDedicatedPackageIsDropped() throws {
+        let snapshot = try makeSnapshot(
+            user: userInfo,
+            plan: planInfo,
+            credits: creditsWithEmptyDedicatedPayload)
+
+        // 专属积分未开通：接口仍下发 0/0 的空包（带到期时间 / 标签），不应占一行。
+        try Expect.equal(snapshot.resourcePackages.count, 1)
+        try Expect.equal(snapshot.resourcePackages[0].label, "附加资源包")
+        try Expect.equal(snapshot.resourcePackages[0].remaining, 636)
+    }
+
     static func testNoPackagesThrows() throws {
         // plan_quota 有数据但两个资源包都为空，不应报错（仍有窗口）
         let onlyPlan = """
@@ -251,6 +264,39 @@ enum QoderTests {
       },
       "total_quota": {
         "quota_summary": {"used_value":1031,"limit_value":9000,"remaining_value":7969,"usage_percentage":11,"unit":"credits"}
+      },
+      "nextResetAt": 1796313600000
+    }
+    """
+
+    /// 专属积分未开通的真实响应：0/0 空包仍带到期时间与 display_labels（脱敏）。
+    private static let creditsWithEmptyDedicatedPayload = """
+    {
+      "plan_quota": {
+        "quota_summary": {"used_value":6000,"limit_value":6000,"remaining_value":0,"usage_percentage":100,"unit":"credits"}
+      },
+      "resource_package_quota": {
+        "quota_summary": {"used_value":1164,"limit_value":1800,"remaining_value":636,"usage_percentage":64,"unit":"credits"},
+        "quota_detail": [
+          {"source": "RESOURCE_PACKAGE_SOURCE_BONUS", "remaining_value": 636, "limit_value": 1800, "expires_at": 1800000000000}
+        ]
+      },
+      "dedicated_resource_package_quota": {
+        "quota_summary": {"used_value":0,"limit_value":0,"remaining_value":0,"usage_percentage":0,"unit":"credits"},
+        "quota_detail": [
+          {
+            "source": "DEDICATED_RESOURCE_PACKAGE",
+            "remaining_value": 0,
+            "limit_value": 0,
+            "expires_at": 1796800000000,
+            "display_labels": [
+              {"dimension": "title", "value": "qwen model series", "value_i18n": {"en-US": "Qwen Exclusive Credits", "zh-CN": "Qwen 专属积分"}}
+            ]
+          }
+        ]
+      },
+      "total_quota": {
+        "quota_summary": {"used_value":7164,"limit_value":7800,"remaining_value":636,"usage_percentage":91,"unit":"credits"}
       },
       "nextResetAt": 1796313600000
     }

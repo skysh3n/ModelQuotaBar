@@ -234,8 +234,9 @@ public enum QoderProvider: QuotaProvider {
             return nil
         }
 
-        // 全零且无明细时不塞假包。
-        if remaining == 0, (total == nil || total == 0), detail.isEmpty {
+        // 没有额度的包不展示：剩余与总量都为 0 时，即使接口仍下发明细 / 到期时间 /
+        // 标签（如未开通的「Qwen 专属积分」），也不该在小组件上占一行。
+        if remaining == 0, total == nil || total == 0 {
             return nil
         }
 
