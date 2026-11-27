@@ -10,10 +10,6 @@ public struct ProviderResult: Sendable, Identifiable {
     public var isLoading: Bool
     /// 上次成功拉取的时间。查询失败时保留，便于继续展示旧数据。
     public var lastSuccessAt: Date?
-
-    public var isConfigured: Bool {
-        snapshot != nil || error != nil
-    }
 }
 
 /// 额度查询的调度中心。
@@ -110,7 +106,6 @@ public final class QuotaStore {
         defer {
             if generation == refreshGeneration {
                 isRefreshing = false
-                lastRefreshAt = Date()
             }
         }
 
@@ -230,32 +225,31 @@ public final class QuotaStore {
 
         let activeIDs = Set(settings.activeProviders.map(\.id.rawValue))
 
-        // 逐个来源检查凭据，区分「读失败」和「真的没凭据」
-        var configuredIDs: Set<String> = []
-        var anyLoadFailed = false
-        for provider in ProviderRegistry.all where activeIDs.contains(provider.id.rawValue) {
-            let (credential, loadFailed): (ProviderCredential, Bool)
-            if let credURL = credentialFileURL {
-                // 注入路径：使用指定的凭据文件
-                (credential, loadFailed) = CredentialStore.loadCredentialWithStatus(
-                    for: provider.id,
-                    from: credURL,
-                    legacyURL: legacyCredentialFileURL)
-            } else {
-                // 默认路径：使用 CredentialStore 的默认文件位置
-                (credential, loadFailed) = CredentialStore.loadCredentialWithStatus(for: provider.id)
-            }
+        // 凭据文件只读一次：逐个来源读取会把同一个文件重复读 N 遍。
+        let (credentials, loadFailed): ([String: ProviderCredential], Bool)
+        if let credURL = credentialFileURL {
+            // 注入路径：使用指定的凭据文件
+            (credentials, loadFailed) = CredentialStore.loadAllCredentials(
+                from: credURL,
+                legacyURL: legacyCredentialFileURL)
+        } else {
+            // 默认路径：使用 CredentialStore 的默认文件位置
+            (credentials, loadFailed) = CredentialStore.loadAllCredentialsWithStatus()
+        }
 
-            if loadFailed {
-                anyLoadFailed = true
-                // 读失败时保守保留该来源（不加入 configuredIDs，但也不主动丢弃）
-            } else if credential.isComplete(for: provider.credentialFields) {
-                configuredIDs.insert(provider.id.rawValue)
+        // 读失败时 configuredIDs 保持为空，由下面的早退分支决定是否保留 disk。
+        var configuredIDs: Set<String> = []
+        if !loadFailed {
+            for provider in ProviderRegistry.all where activeIDs.contains(provider.id.rawValue) {
+                let credential = credentials[provider.id.rawValue] ?? ProviderCredential()
+                if credential.isComplete(for: provider.credentialFields) {
+                    configuredIDs.insert(provider.id.rawValue)
+                }
             }
         }
 
         // 凭据读失败且 disk 非空时：跳过写盘，保留旧数据，不触发刷新
-        if anyLoadFailed && !disk.isEmpty {
+        if loadFailed && !disk.isEmpty {
             return
         }
 

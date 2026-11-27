@@ -22,7 +22,9 @@ public enum SharedStore {
     private static let snapshotFileName = "quota-snapshot.json"
     private static let enabledFileName = "enabled-sources.json"
 
-    public static var containerURL: URL? {
+    /// 共享目录。路径在进程生命周期内不变，创建一次后缓存：
+    /// 凭据 / 快照读写与小组件每次渲染都会经过这里，没必要反复拼路径、建目录。
+    private static let cachedContainerURL: URL? = {
         let fileManager = FileManager.default
         let appSupport = try? fileManager.url(
             for: .applicationSupportDirectory,
@@ -33,7 +35,9 @@ public enum SharedStore {
             appSupport: appSupport,
             home: fileManager.homeDirectoryForCurrentUser)
         return ensureDirectory(resolved)
-    }
+    }()
+
+    public static var containerURL: URL? { cachedContainerURL }
 
     /// 按「当前跑在哪个进程里」解析共享目录。纯函数，不碰文件系统，方便测试。
     ///

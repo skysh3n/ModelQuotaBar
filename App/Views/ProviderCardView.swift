@@ -101,18 +101,6 @@ struct ProviderCardView: View {
         }
     }
 
-    private func accountCredits(_ balance: CreditBalance) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(CurrencySymbol.format(balance.remaining, unit: balance.unit))
-                .font(.system(size: 22, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-            Text("剩余 Credits")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-    }
-
     private func balanceHero(_ balance: CreditBalance, isAvailable: Bool?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {

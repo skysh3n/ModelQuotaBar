@@ -23,8 +23,10 @@ public final class AppSettings {
 
         let stored = defaults.stringArray(forKey: Key.enabledProviders)
         let shared = SharedStore.loadEnabledProviderIDs()
+        // 凭据文件只读一次，避免逐个来源重复读同一个文件。
+        let credentials = CredentialStore.loadAllCredentials()
         let credentialed = ProviderRegistry.all
-            .filter { CredentialStore.loadCredential(for: $0.id).isComplete(for: $0.credentialFields) }
+            .filter { credentials[$0.id.rawValue]?.isComplete(for: $0.credentialFields) ?? false }
             .map(\.id)
         self.enabledProviderIDs = Self.resolveInitialProviderIDs(
             stored: stored,

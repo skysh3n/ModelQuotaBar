@@ -24,13 +24,18 @@ struct QuotaEntry: TimelineEntry {
     }
 
     var selectedSnapshots: [WidgetSnapshot] {
+        // 启用列表和凭据各读一次，两个过滤步骤共用同一份，避免重复读盘。
+        let enabled = SharedStore.loadEnabledProviderIDs()
+        let configured = WidgetSource.configuredProviderIDs()
         // 主界面关掉的来源，不管是哪一个，都不画。开关还开着也不行。
-        let allowed = WidgetSource.droppingDisabled(allSnapshots)
+        let allowed = WidgetSource.droppingDisabled(allSnapshots, enabled: enabled)
         if isPlaceholder {
             return allowed
         }
         let display = WidgetSource.widgetDisplaySources(
             toggles: sources,
+            enabled: enabled,
+            configured: configured,
             cachedIDs: Set(allowed.map(\.id)))
         let ordered = WidgetSource.orderedSnapshots(display, from: allowed)
         // 过期来源即使不在前两个勾选里，也要占一个可见位置，否则桌面上没有提示。

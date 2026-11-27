@@ -12,6 +12,8 @@ enum CredentialStoreTests {
         ("新位置写失败时保留旧文件", testKeepsLegacyWhenNewWriteFails),
         ("新文件损坏时回退旧文件", testFallsBackToLegacyWhenNewCorrupt),
         ("新文件损坏且无旧文件时返回空", testCorruptNewWithoutLegacyReturnsEmpty),
+        ("批量读取与逐个读取结果一致", testLoadAllCredentialsMatchesIndividual),
+        ("批量读取损坏文件时报 loadFailed", testLoadAllCredentialsReportsCorruption),
         ("没有可写路径时报 storageUnavailable", testStorageUnavailable),
     ])
 
@@ -139,6 +141,36 @@ enum CredentialStoreTests {
             CredentialStore.loadCredential(
                 for: ProviderID("cursor"), from: new, legacyURL: nil
             ).allValues.isEmpty)
+    }
+
+    static func testLoadAllCredentialsMatchesIndividual() throws {
+        let file = temporaryFile("batch")
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let qwen = ProviderID("qwen-token-plan")
+        let cursor = ProviderID("cursor")
+        try CredentialStore.save(ProviderCredential(["cookie": "q"]), for: qwen, to: file, legacyURL: nil)
+        try CredentialStore.save(ProviderCredential(["cookie": "c"]), for: cursor, to: file, legacyURL: nil)
+
+        let (all, loadFailed) = CredentialStore.loadAllCredentials(from: file, legacyURL: nil)
+        try Expect.isTrue(!loadFailed)
+        try Expect.equal(Set(all.keys), Set([qwen.rawValue, cursor.rawValue]))
+        try Expect.equal(all[qwen.rawValue]?["cookie"], "q")
+        try Expect.equal(all[cursor.rawValue]?["cookie"], "c")
+        // 与逐个读取（旧的调用方式）保持一致。
+        try Expect.equal(
+            all[cursor.rawValue]?.allValues,
+            CredentialStore.loadCredential(for: cursor, from: file, legacyURL: nil).allValues)
+    }
+
+    static func testLoadAllCredentialsReportsCorruption() throws {
+        let file = temporaryFile("batch-corrupt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("not json".utf8).write(to: file)
+
+        let (all, loadFailed) = CredentialStore.loadAllCredentials(from: file, legacyURL: nil)
+        try Expect.isTrue(loadFailed)
+        try Expect.isTrue(all.isEmpty)
     }
 
     static func testStorageUnavailable() throws {
@@ -309,11 +341,19 @@ enum QuotaStorePolicyTests {
 /// 凭据加载失败时的小组件发布行为测试
 enum CredentialLoadFailureTests {
     static let suite = TestSuite("凭据加载失败时的发布策略", [
-        ("凭据文件完整 → 写盘且保留该来源", testValidCredentialWritesAndKeeps),
-        ("凭据文件损坏 + disk 有数据 → 不写盘、disk 不变", testCorruptCredentialPreservesDisk),
-        ("凭据文件不存在 + activeProviders 非空 → 丢该来源", testMissingCredentialDropsProvider),
-        ("无参 publishToWidget 解析到非 nil 默认路径", testParameterlessPublishResolvesDefaultPaths),
+        ("凭据文件完整 → 写盘且保留该来源", mainActor(testValidCredentialWritesAndKeeps)),
+        ("凭据文件损坏 + disk 有数据 → 不写盘、disk 不变", mainActor(testCorruptCredentialPreservesDisk)),
+        ("凭据文件不存在 + activeProviders 非空 → 丢该来源", mainActor(testMissingCredentialDropsProvider)),
+        ("无参 publishToWidget 解析到非 nil 默认路径", mainActor(testParameterlessPublishResolvesDefaultPaths)),
     ])
+
+    /// 把 @MainActor 用例包成普通闭包。
+    ///
+    /// 测试同步跑在主线程，可以直接 assumeIsolated。不包的话，把 @MainActor 函数
+    /// 直接当 `() throws -> Void` 传递会丢失隔离信息——Swift 6 语言模式下是编译错误。
+    private static func mainActor(_ body: @escaping @MainActor () throws -> Void) -> () throws -> Void {
+        { try MainActor.assumeIsolated(body) }
+    }
 
     private static func temporaryFile(_ name: String) -> URL {
         FileManager.default.temporaryDirectory

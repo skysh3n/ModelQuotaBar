@@ -75,6 +75,15 @@ private struct ConsoleWebView: NSViewRepresentable {
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 
+    /// 弹窗关闭（无论抓到凭据还是用户取消）时收尾。
+    ///
+    /// 轮询任务由 Coordinator 持有、任务闭包只弱引用 Coordinator：只靠 deinit 清理时，
+    /// 任何强引用（这里取消前的那一秒）都会让 deinit 永远等不到，WebView 和每秒一次的
+    /// Cookie 轮询就一直留在内存里。视图拆解时显式停掉最稳妥。
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     @MainActor
@@ -92,6 +101,9 @@ private struct ConsoleWebView: NSViewRepresentable {
         private var isValidating = false
         /// 最近一次被服务端拒绝的候选值和拒绝时间。
         private var lastRejected: (value: String, at: Date)?
+        /// 视图已拆解（弹窗关闭）。此后不再采纳任何 Cookie：
+        /// Cookie 观察者回调可能比 stop() 晚一拍到达，不能让它把凭据写回去。
+        private var isStopped = false
         /// 打开弹窗时存储里已有的凭据值。
         ///
         /// 不能靠「先删旧 Cookie」来防抓到过期的票：有些站点（如 Qoder）删掉后
@@ -114,23 +126,38 @@ private struct ConsoleWebView: NSViewRepresentable {
             // 注册 Cookie 观察者，当 Cookie 被设置时会立即收到通知
             webView.configuration.websiteDataStore.httpCookieStore.add(self)
 
-            pollTask = Task { @MainActor in
+            pollTask = Task { @MainActor [weak self] in
+                guard let webView = self?.webView else { return }
                 let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
-                initialCookieValue = cookies.first(where: { $0.name == spec.cookieName })?.value
+                self?.initialCookieValue = cookies.first(where: { $0.name == spec.cookieName })?.value
 
                 // 登录是在网页里异步完成的，没有回调可挂，轮询 Cookie 最简单可靠。
-                while !Task.isCancelled && !didCaptureCookie {
+                // 每轮只在迭代体内临时强引用 self（弱引用捕获避免与 pollTask 形成环）。
+                while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
-                    if Task.isCancelled || didCaptureCookie { return }
+                    guard !Task.isCancelled else { return }
+                    guard let self, let webView = self.webView, !self.didCaptureCookie else { return }
                     let current = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+                    guard !Task.isCancelled else { return }
                     guard let cookie = current.first(where: { $0.name == spec.cookieName }),
                           !cookie.value.isEmpty,
-                          shouldCapture(value: cookie.value)
+                          self.shouldCapture(value: cookie.value)
                     else { continue }
-                    await attemptCapture(cookie.value)
-                    if didCaptureCookie { return }
+                    await self.attemptCapture(cookie.value)
+                    if self.didCaptureCookie { return }
                 }
             }
+        }
+
+        /// 结束轮询并注销 Cookie 观察者。视图拆解时调用，保证弹窗关闭后不再有后台活动。
+        func stop() {
+            isStopped = true
+            pollTask?.cancel()
+            pollTask = nil
+            if let webView {
+                webView.configuration.websiteDataStore.httpCookieStore.remove(self)
+            }
+            webView = nil
         }
 
         /// 新下发的票（值变了）随时可抓；旧票要等业务页加载成功证明它还有效。
@@ -149,7 +176,7 @@ private struct ConsoleWebView: NSViewRepresentable {
         /// 登录页本身可能先下发一张同名但匿名的 Cookie：只看名字会误判登录完成，
         /// 弹窗在用户登录前关闭，还存下一张 401 的票。没有校验器时维持原行为。
         private func attemptCapture(_ value: String) async {
-            guard !didCaptureCookie, !isValidating else { return }
+            guard !didCaptureCookie, !isStopped, !isValidating else { return }
             guard let validator = spec?.validateCookie else {
                 capture(value)
                 return
@@ -177,7 +204,7 @@ private struct ConsoleWebView: NSViewRepresentable {
         }
 
         private func capture(_ value: String) {
-            guard !didCaptureCookie else { return }
+            guard !didCaptureCookie, !isStopped else { return }
             didCaptureCookie = true
             status?.wrappedValue = "已取得登录凭据，正在保存…"
             pollTask?.cancel()
@@ -186,7 +213,7 @@ private struct ConsoleWebView: NSViewRepresentable {
 
         /// WKHTTPCookieStoreObserver 协议方法：Cookie 变化时调用
         func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
-            guard !didCaptureCookie, let spec else { return }
+            guard !didCaptureCookie, !isStopped, let spec else { return }
             Task { @MainActor in
                 let cookies = await cookieStore.allCookies()
                 guard let cookie = cookies.first(where: { $0.name == spec.cookieName }),
@@ -225,13 +252,6 @@ private struct ConsoleWebView: NSViewRepresentable {
 
             didRedirectToPostLogin = true
             webView.load(URLRequest(url: postLogin))
-        }
-
-        deinit {
-            pollTask?.cancel()
-            if let webView = webView {
-                webView.configuration.websiteDataStore.httpCookieStore.remove(self)
-            }
         }
     }
 }

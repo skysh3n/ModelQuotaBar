@@ -26,16 +26,19 @@ struct QuotaWidgetEntryView: View {
 
     var body: some View {
         let family = familyOverride ?? environmentFamily
+        // 只算一次：selectedSnapshots 会读共享容器里的启用列表与凭据，
+        // 在 body 里重复取用会让一次渲染读多遍盘。
+        let snapshots = entry.selectedSnapshots
         ZStack(alignment: .topTrailing) {
             Group {
                 // 中/大尺寸并列显示所有**勾选**的来源；小尺寸只放得下第一个。
                 if family == .systemMedium || family == .systemLarge {
-                    if entry.selectedSnapshots.isEmpty {
+                    if snapshots.isEmpty {
                         EmptyWidgetView()
                     } else {
-                        MediumWidgetView(snapshots: entry.selectedSnapshots)
+                        MediumWidgetView(snapshots: snapshots)
                     }
-                } else if let first = entry.selectedSnapshots.first {
+                } else if let first = snapshots.first {
                     SmallWidgetView(snapshot: first)
                         .padding(
                             .trailing,

@@ -69,8 +69,9 @@ enum WidgetSource: String, CaseIterable {
     /// 启用列表由主应用镜像到共享目录；共享文件不存在（旧版本）时退回「看凭据」。
     /// 两个条件都满足才可用：启用但没填凭据的抓不到数据，有凭据但被关掉的也不该出现。
     static func configuredProviderIDs() -> Set<String> {
-        Set(ProviderRegistry.all
-            .filter { CredentialStore.loadCredential(for: $0.id).isComplete(for: $0.credentialFields) }
+        let credentials = CredentialStore.loadAllCredentials()
+        return Set(ProviderRegistry.all
+            .filter { credentials[$0.id.rawValue]?.isComplete(for: $0.credentialFields) ?? false }
             .map(\.id.rawValue))
     }
 

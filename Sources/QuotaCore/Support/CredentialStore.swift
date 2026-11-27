@@ -89,20 +89,25 @@ public enum CredentialStore {
         return ProviderCredential(credentials[providerID.rawValue] ?? [:])
     }
 
-    /// 内部入口：返回 (credential, loadFailed)，供 publishToWidget 等需要区分失败/为空的场景使用。
-    static func loadCredentialWithStatus(
-        for providerID: ProviderID,
-        from fileURL: URL?,
-        legacyURL: URL?
-    ) -> (credential: ProviderCredential, loadFailed: Bool) {
-        let (credentials, loadFailed) = loadAll(from: fileURL, legacyURL: legacyURL)
-        return (ProviderCredential(credentials[providerID.rawValue] ?? [:]), loadFailed)
+    /// 一次性读出全部来源的凭据。
+    ///
+    /// 「检查哪些来源已配置」的调用点（小组件渲染、凭据发布、启动合并）原先按来源逐个
+    /// 调 `loadCredential`，同一个 JSON 文件被重复读 N 次。这里只做一次磁盘 IO。
+    static func loadAllCredentials() -> [String: ProviderCredential] {
+        loadAllCredentials(from: fileURL, legacyURL: legacyFileURL).credentials
     }
 
-    /// 内部入口：使用默认路径，返回 (credential, loadFailed)。
-    /// publishToWidget 等生产调用点用这个，不要从外部传 nil。
-    static func loadCredentialWithStatus(for providerID: ProviderID) -> (credential: ProviderCredential, loadFailed: Bool) {
-        loadCredentialWithStatus(for: providerID, from: fileURL, legacyURL: legacyFileURL)
+    /// 默认路径 + 读取状态。发布逻辑需要区分「读失败」和「真的没凭据」。
+    static func loadAllCredentialsWithStatus() -> (credentials: [String: ProviderCredential], loadFailed: Bool) {
+        loadAllCredentials(from: fileURL, legacyURL: legacyFileURL)
+    }
+
+    static func loadAllCredentials(
+        from fileURL: URL?,
+        legacyURL: URL?
+    ) -> (credentials: [String: ProviderCredential], loadFailed: Bool) {
+        let (raw, loadFailed) = loadAll(from: fileURL, legacyURL: legacyURL)
+        return (raw.mapValues(ProviderCredential.init), loadFailed)
     }
 
     public static func save(_ credential: ProviderCredential, for providerID: ProviderID) throws {

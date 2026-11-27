@@ -60,8 +60,10 @@ public enum QuotaFetcher {
     /// 小组件据此判断哪些来源仍可用。共享列表不存在（旧版本）时退回只看凭据。
     public static func fetchWidgetSnapshots(ids: Set<String>?) async -> [WidgetSnapshot] {
         let enabled = SharedStore.loadEnabledProviderIDs().map(Set.init)
+        // 凭据文件只读一次：逐个来源检查会把同一个文件重复读 N 遍。
+        let credentials = CredentialStore.loadAllCredentials()
         let configured = Set(ProviderRegistry.all
-            .filter { CredentialStore.loadCredential(for: $0.id).isComplete(for: $0.credentialFields) }
+            .filter { credentials[$0.id.rawValue]?.isComplete(for: $0.credentialFields) ?? false }
             .map(\.id.rawValue))
         let providers = selectWidgetProviders(ids: ids, enabled: enabled, configured: configured)
         guard !providers.isEmpty else { return [] }
