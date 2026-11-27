@@ -15,7 +15,7 @@ public struct ProviderResult: Sendable, Identifiable {
 /// 额度查询的调度中心。
 ///
 /// 打开应用时先拿本地缓存出界面；缓存缺失或超过自动刷新周期时补一轮。
-/// 刷新节奏由 `AppEnvironment` 统一调度（窗口打开时每 15 分钟、回到前台时
+/// 刷新节奏由 `AppEnvironment` 统一调度（窗口打开时每 1 分钟、回到前台时
 /// 数据过期才补，另有手动刷新），这里只负责把一轮请求跑完并落盘。
 /// 小组件自己抓数据，由系统调度。
 @MainActor

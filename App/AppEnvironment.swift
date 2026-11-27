@@ -9,8 +9,8 @@ final class AppEnvironment {
     let settings: AppSettings
     let store: QuotaStore
 
-    /// 窗口打开时的自动刷新节奏。与小组件的系统调度（约 15 分钟）保持一致。
-    static let autoRefreshInterval: TimeInterval = 15 * 60
+    /// 窗口打开时的自动刷新节奏（1 分钟）。小组件仍由系统按预算调度，不受这里影响。
+    static let autoRefreshInterval: TimeInterval = 60
 
     init() {
         let settings = AppSettings()
