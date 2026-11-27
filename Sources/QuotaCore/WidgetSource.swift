@@ -18,7 +18,8 @@ struct RefreshQuotaIntent: AppIntent {
         let available = WidgetSource.availableSources()
         let enabled = SharedStore.loadEnabledProviderIDs()
         if let ids = WidgetSource.refreshKeepIDs(available: available, enabled: enabled) {
-            let fresh = await QuotaFetcher.fetchWidgetSnapshots(ids: ids)
+            // 走进程内去重：自动刷新与手动刷新撞在一起时只打一轮请求。
+            let fresh = await WidgetFetchCoordinator.shared.fetch(ids: ids)
             SharedStore.saveMerging(fresh, keeping: ids)
         }
         WidgetReloader.reload()

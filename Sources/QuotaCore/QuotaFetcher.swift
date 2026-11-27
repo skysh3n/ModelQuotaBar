@@ -101,3 +101,25 @@ public enum QuotaFetcher {
         }
     }
 }
+
+/// 小组件进程内的抓取去重。
+///
+/// WidgetKit 在切换尺寸、编辑配置或系统重排时间线时，可能同时跑多轮 timeline，
+/// 每轮都会在后台补抓一次；没有去重就会同时打多组完全相同的网络请求。
+/// 这里保证同一时刻只跑一轮，其余调用复用同一份结果。
+/// `ids` 以先到的那一轮为准——各调用点抓的都是「主应用当前启用的来源」，通常一致。
+actor WidgetFetchCoordinator {
+    static let shared = WidgetFetchCoordinator()
+
+    private var inFlight: Task<[WidgetSnapshot], Never>?
+
+    func fetch(ids: Set<String>?) async -> [WidgetSnapshot] {
+        if let inFlight {
+            return await inFlight.value
+        }
+        let task = Task { await QuotaFetcher.fetchWidgetSnapshots(ids: ids) }
+        inFlight = task
+        defer { inFlight = nil }
+        return await task.value
+    }
+}

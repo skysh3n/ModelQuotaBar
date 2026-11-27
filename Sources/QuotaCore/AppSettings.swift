@@ -3,8 +3,8 @@ import Observation
 
 /// 应用设置。凭据不在这里，见 `CredentialStore`。
 ///
-/// 刷新节奏也不在这里配置：主应用有缓存时只展示缓存，点「刷新」才请求；
-/// 没有任何缓存时启动会补一次。见 `QuotaStore` / `AppEnvironment`。
+/// 刷新节奏也不在这里配置：由 `AppEnvironment` 统一调度——窗口打开时每 15 分钟
+/// 刷新一轮，回到前台且数据已过期时补一轮，缓存新鲜时直接用缓存。见 `QuotaStore`。
 @MainActor
 @Observable
 public final class AppSettings {

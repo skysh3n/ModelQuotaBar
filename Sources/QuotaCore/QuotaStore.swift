@@ -14,8 +14,10 @@ public struct ProviderResult: Sendable, Identifiable {
 
 /// 额度查询的调度中心。
 ///
-/// 刷新没有定时轮询：启动时用本地缓存先出界面（没有任何缓存才补拉一次），
-/// 之后靠手动刷新；小组件自己抓数据，由系统调度。
+/// 打开应用时先拿本地缓存出界面；缓存缺失或超过自动刷新周期时补一轮。
+/// 刷新节奏由 `AppEnvironment` 统一调度（窗口打开时每 15 分钟、回到前台时
+/// 数据过期才补，另有手动刷新），这里只负责把一轮请求跑完并落盘。
+/// 小组件自己抓数据，由系统调度。
 @MainActor
 @Observable
 public final class QuotaStore {
@@ -46,11 +48,6 @@ public final class QuotaStore {
             return result
         }
         self.lastRefreshAt = self.results.compactMap(\.snapshot?.updatedAt).max()
-    }
-
-    /// 是否已有可展示的缓存。启动时据此决定要不要补一次网络请求。
-    public var hasCachedData: Bool {
-        results.contains { $0.snapshot != nil }
     }
 
     /// 启用列表变化后立刻按「仍启用」重写小组件缓存。

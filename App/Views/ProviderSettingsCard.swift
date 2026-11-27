@@ -6,10 +6,14 @@ struct ProviderSettingsCard: View {
     let provider: ProviderDescriptor
 
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.scenePhase) private var scenePhase
     @State private var credential = ProviderCredential()
     @State private var testState: TestState = .idle
     @State private var saveError: String?
     @State private var isShowingWebLogin = false
+    /// 输入防抖：停止输入一小段时间后才落盘。
+    @State private var pendingSave = false
+    @State private var saveTask: Task<Void, Never>?
 
     private enum TestState: Equatable {
         case idle
@@ -39,6 +43,19 @@ struct ProviderSettingsCard: View {
         .task {
             loadCredentialApplyingDefaults()
         }
+        .onDisappear {
+            // 只冲刷尚未执行的防抖写入：卡片从未启用时表单是空的，
+            // 无条件 persist 会把已存凭据误删。
+            if pendingSave {
+                persistNow()
+            }
+        }
+        // 切走应用/关闭窗口时先把未落盘的输入写掉，兜住「输入后马上退出」的情况。
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active && pendingSave {
+                persistNow()
+            }
+        }
     }
 
     // MARK: - 头部
@@ -57,6 +74,9 @@ struct ProviderSettingsCard: View {
             Toggle("", isOn: Binding(
                 get: { isEnabled },
                 set: { newValue in
+                    // 先取消未落盘的防抖写入：关掉来源时表单会被重置，
+                    // 迟到的写入会把重置后的空表单写回文件（等于删掉凭据）。
+                    cancelPendingPersist()
                     environment.settings.setEnabled(newValue, for: providerID)
                     if newValue {
                         loadCredentialApplyingDefaults()
@@ -137,21 +157,50 @@ struct ProviderSettingsCard: View {
         }
     }
 
-    /// 输入即写入凭据文件。cookie 这类凭据不适合要求用户额外点一次保存，
-    /// 而写一个小 JSON 文件很快，逐次写不会造成卡顿。
+    /// 输入先更新界面状态，停止输入 400ms 后再写文件。
+    ///
+    /// cookie 这类凭据不适合要求用户额外点一次保存，但逐键重写整个凭据文件
+    /// 也没必要；防抖让长 Cookie 粘贴/修改只落一次盘。测试连接、登录获取、
+    /// 关闭卡片时都会先 flush，不会丢最后几个字符。
     private func valueBinding(for key: String) -> Binding<String> {
         Binding(
             get: { credential[key] ?? "" },
             set: { newValue in
                 credential[key] = newValue
                 testState = .idle
-                persist()
+                schedulePersist()
             }
         )
     }
 
+    private func schedulePersist() {
+        saveTask?.cancel()
+        pendingSave = true
+        saveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            persist()
+            pendingSave = false
+            saveTask = nil
+        }
+    }
+
+    /// 取消待执行的防抖写入（例如开关切换、重新读文件前）。
+    private func cancelPendingPersist() {
+        saveTask?.cancel()
+        saveTask = nil
+        pendingSave = false
+    }
+
+    /// 取消防抖并立即落盘。
+    private func persistNow() {
+        cancelPendingPersist()
+        persist()
+    }
+
     /// 读出已存凭据，并把声明了 defaultValue 却尚未写入的字段补上后落盘。
     private func loadCredentialApplyingDefaults() {
+        cancelPendingPersist()
         let stored = CredentialStore.loadCredential(for: providerID)
         let loaded = stored.resolvingDefaults(for: provider.credentialFields)
         credential = loaded
@@ -180,6 +229,11 @@ struct ProviderSettingsCard: View {
                 }
                 Button("测试连接") { runTest() }
                     .disabled(testState == .testing)
+                if hasUserCredential {
+                    Button("清除凭据", role: .destructive) { clearCredential() }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.red)
+                }
                 if let url = consoleURL {
                     Link("打开控制台", destination: url)
                         .font(.callout)
@@ -195,7 +249,7 @@ struct ProviderSettingsCard: View {
                             credential[spec.targetFieldID] = value
                             // 登录只写入 Cookie；补上站点等默认值，避免刷新时被当成缺凭据。
                             credential = credential.resolvingDefaults(for: provider.credentialFields)
-                            persist()
+                            persistNow()
                             isShowingWebLogin = false
                             // 测通后再刷概览；不要同时再开一轮 refresh，以免旧结果盖掉新数据。
                             runTest()
@@ -241,7 +295,32 @@ struct ProviderSettingsCard: View {
         }
     }
 
+    /// 是否有用户真正填过的凭据。声明了默认值的字段（如站点）不算，
+    /// 否则一进设置页就会显示「清除凭据」。
+    private var hasUserCredential: Bool {
+        provider.credentialFields.contains { field in
+            guard let value = credential[field.id] else { return false }
+            return value != field.defaultValue
+        }
+    }
+
+    /// 彻底删除已存凭据。
+    ///
+    /// 开关默认只停「显示/抓取」、保留凭据，方便临时关掉后直接恢复；
+    /// 用户想注销账号、换账号时用这个按钮，删除后需要重新登录。
+    private func clearCredential() {
+        cancelPendingPersist()
+        CredentialStore.delete(for: providerID)
+        // 表单退回「只有默认值」的状态，站点下拉框不会停在空选中。
+        credential = ProviderCredential().resolvingDefaults(for: provider.credentialFields)
+        testState = .idle
+        saveError = nil
+        environment.providersDidChange()
+    }
+
     private func runTest() {
+        // 先落盘，测试的凭据与文件保持一致；也冲刷掉尚未执行的防抖写入。
+        persistNow()
         testState = .testing
         Task {
             do {

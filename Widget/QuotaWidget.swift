@@ -86,7 +86,7 @@ private func refreshEnabledSources() async -> [WidgetSnapshot] {
     guard let availableIDs = WidgetSource.refreshKeepIDs(available: available, enabled: enabled) else {
         return SharedStore.loadSnapshots()
     }
-    let fresh = await QuotaFetcher.fetchWidgetSnapshots(ids: availableIDs)
+    let fresh = await WidgetFetchCoordinator.shared.fetch(ids: availableIDs)
     return SharedStore.saveMerging(fresh, keeping: availableIDs)
 }
 

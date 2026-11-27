@@ -4,6 +4,7 @@ import WidgetKit
 /// 主窗口。上半部分是额度概览，下半部分是配置。
 struct DashboardView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.scenePhase) private var scenePhase
 
     private var store: QuotaStore { environment.store }
 
@@ -22,6 +23,13 @@ struct DashboardView: View {
         // macOS 会把窗口里第一个可输入控件设为初始 first responder，于是「控制台会话
         // Cookie」一打开就是选中态。SwiftUI 的 defaultFocus 拦不住，落到 AppKit 处理。
         .suppressingInitialTextFieldFocus()
+        // 打开窗口时先出缓存；数据缺失或过期再补一轮。
+        .task { await environment.refreshIfStale() }
+        // 切回前台时也检查一次：窗口开着很久没动、或刚被系统挂起过，数据可能已过期。
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await environment.refreshIfStale() }
+        }
     }
 
     // MARK: - 额度概览

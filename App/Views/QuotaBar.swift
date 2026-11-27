@@ -61,7 +61,8 @@ struct QuotaWindowRow: View {
 
     private func percent(_ ratio: Double) -> String {
         let value = ratio * 100
-        // 剩得多的时候小数没意义，剩得少的时候一位小数能看出变化。
-        return value >= 99 ? "99%+" : String(format: "%.1f%%", value)
+        // 满额直接显示 100%，不用「99%+」把真实数字吞掉；
+        // 其余保留一位小数，剩得少时也能看出变化。
+        return value >= 99.95 ? "100%" : String(format: "%.1f%%", value)
     }
 }
