@@ -48,8 +48,32 @@ args=(
 )
 
 # WidgetKit 按 CFBundleVersion 判断扩展有没有更新。工程里写死的版本号会让
-# 系统一直复用旧扩展（新代码、新枚举都不生效），所以每次构建生成一个新的构建号。
-BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M%S)}"
+# 系统一直复用旧扩展（新代码、新枚举都不生效），所以每次构建都要有新构建号。
+# 构建号每次 +1（不用时间戳）：数字单调递增、一眼看得出先后。
+# 计数器放在构建目录（仓库外，不污染工作区）；第一次没有计数器时，从已安装
+# 或上一次产物的 CFBundleVersion 接着加，避免版本号回退。
+BUILD_STATE="$DERIVED/build-number"
+if [ -n "${BUILD_NUMBER:-}" ]; then
+  : # 手动指定时不覆盖
+elif [ -f "$BUILD_STATE" ]; then
+  previous="$(cat "$BUILD_STATE" 2>/dev/null || true)"
+  if ! [[ "$previous" =~ ^[0-9]+$ ]]; then previous=0; fi
+  BUILD_NUMBER=$((previous + 1))
+else
+  previous=0
+  for plist in "/Applications/$APP_BUNDLE_NAME/Contents/Info.plist" \
+               "$DIST/$APP_BUNDLE_NAME/Contents/Info.plist"; do
+    [ -f "$plist" ] || continue
+    candidate="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist" 2>/dev/null || true)"
+    if [[ "$candidate" =~ ^[0-9]+$ ]]; then
+      previous="$candidate"
+      break
+    fi
+  done
+  BUILD_NUMBER=$((previous + 1))
+fi
+echo "$BUILD_NUMBER" > "$BUILD_STATE"
+echo "==> 构建号：$BUILD_NUMBER"
 args+=("CURRENT_PROJECT_VERSION=$BUILD_NUMBER")
 
 if [ -n "${TEAM_ID:-}" ]; then
