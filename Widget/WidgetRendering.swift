@@ -134,9 +134,20 @@ struct SmallWidgetView: View {
                             widgetSmallRowsUseFullWidth(snapshot) ? widgetSmallBottomLift : 0)
                 }
             } else if snapshot.hasAnyBalance {
-                // 纯余额型（如 DeepSeek、火山引擎节省计划）
-                if let firstPackage = snapshot.resourcePackages.first {
+                // 有总额的余额包（如火山引擎节省计划）：小标题 + 大号剩余 + 共/到期 + 进度条。
+                if let firstPackage = snapshot.resourcePackages.first,
+                   let total = firstPackage.total, total > 0 {
                     WidgetPackageHero(package: firstPackage, valueSize: 32)
+                } else if let firstPackage = snapshot.resourcePackages.first {
+                    // 纯余额（DeepSeek）保持 main 的版式：大号金额在上，账户余额在下。
+                    Text(widgetBalanceValue(firstPackage.remaining, unit: firstPackage.unit))
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.6)
+                        .lineLimit(1)
+                    Text(firstPackage.label ?? widgetBalanceLabel(firstPackage.unit))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 } else if let balance = snapshot.balanceRemaining {
                     Text(widgetBalanceValue(balance, unit: snapshot.balanceUnit))
                         .font(.system(size: 28, weight: .semibold, design: .rounded))
@@ -163,6 +174,10 @@ struct SmallWidgetView: View {
                         .padding(.top, 2)
                 }
                 Spacer(minLength: 0)
+                // 余额型小卡统一带上更新时间，用户能确认数字是什么时候刷新的。
+                Text(widgetTimeText(snapshot.updatedAt))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
         }
         // 撑满并左上对齐。余额型内容窄，VStack 固有宽度小于卡片宽度时
@@ -243,7 +258,10 @@ private struct WidgetPackageHero: View {
                 numberText(value, size: valueSize - 8).fixedSize(horizontal: true, vertical: false)
             }
         } else {
+            // 小卡还要给右上角刷新按钮留宽度，长金额放不下时按比例缩小，
+            // 不能截断成「¥5…」。
             numberText(value, size: valueSize)
+                .minimumScaleFactor(0.5)
         }
     }
 
@@ -780,15 +798,8 @@ private struct SourceColumn: View {
         snapshot.primaryRemainingRatio == nil && snapshot.hasAnyBalance
     }
 
-    /// 只有金额、没有总额/进度条的余额栏（如 DeepSeek）：信息最少、留白最多，
-    /// 标题和小标题放大一号把上半区填满；有进度条的栏（如节省计划）保持原尺寸。
-    private var isSparseBalance: Bool {
-        isBalanceOnly && (snapshot.resourcePackages.first?.total ?? 0) <= 0
-    }
-
-    /// DeepSeek 余额刻意比右边百分比更大。
+    /// 双栏窄栏的基准字号；numberFitsWidth 会在它上下浮动，取能放下的最大值。
     private var balanceHeroSize: CGFloat {
-        // 双栏窄栏的基准字号；numberFitsWidth 会在它上下浮动，取能放下的最大值。
         44
     }
 
@@ -814,10 +825,8 @@ private struct SourceColumn: View {
     /// 数字用压缩字宽放到最大，中间的空隙已经被撑小；底部不再留一块空。
     private var balanceColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
-            WidgetSourceHeader(
-                snapshot: snapshot,
-                titleSize: isSparseBalance ? 16 : 13,
-                badgeSize: isSparseBalance ? 9 : 8)
+            // 标题、小标题与右栏保持同一字号，顶部文字才能对齐。
+            WidgetSourceHeader(snapshot: snapshot)
 
             Spacer(minLength: 4)
 
@@ -828,8 +837,7 @@ private struct SourceColumn: View {
                         valueSize: balanceHeroSize,
                         compactDate: true,
                         numberWidth: .compressed,
-                        numberFitsWidth: true,
-                        labelSize: isSparseBalance ? 12 : 10)
+                        numberFitsWidth: true)
                 } else if let balance = snapshot.balanceRemaining {
                     Text(widgetBalanceValue(balance, unit: snapshot.balanceUnit))
                         .font(.system(size: balanceHeroSize, weight: .semibold, design: .rounded))
