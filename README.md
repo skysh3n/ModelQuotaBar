@@ -1,6 +1,9 @@
 # 大模型额度 · ModelQuotaBar
 
-macOS 桌面小组件：一眼看到大模型套餐还剩多少。
+[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue)](#安装)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+macOS 桌面小组件与应用：一眼看到大模型套餐还剩多少。支持通义千问 Token Plan、DeepSeek、火山引擎方舟、Cursor 和 Qoder CN 的剩余额度与账户余额，数据只保存在本机。
 
 支持：
 
@@ -23,6 +26,24 @@ macOS 桌面小组件：一眼看到大模型套餐还剩多少。
 <p align="center">
   <img src="docs/images/app-card.png" width="420" alt="主应用额度概览">
 </p>
+
+### 各来源的小组件
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center"><img src="docs/images/widget-qwen.png" width="168" alt="通义千问 Token Plan 桌面小组件"><br><sub>通义千问 Token Plan</sub></td>
+      <td align="center"><img src="docs/images/widget-deepseek.png" width="168" alt="DeepSeek 账户余额桌面小组件"><br><sub>DeepSeek</sub></td>
+      <td align="center"><img src="docs/images/widget-volcengine.png" width="168" alt="火山引擎方舟用量桌面小组件"><br><sub>火山引擎</sub></td>
+    </tr>
+  </table>
+  <table>
+    <tr>
+      <td align="center"><img src="docs/images/widget-cursor.png" width="168" alt="Cursor 订阅用量桌面小组件"><br><sub>Cursor</sub></td>
+      <td align="center"><img src="docs/images/widget-qoder.png" width="168" alt="Qoder CN 订阅用量桌面小组件"><br><sub>Qoder CN</sub></td>
+    </tr>
+  </table>
+</div>
 
 ## 使用前须知
 

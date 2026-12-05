@@ -528,6 +528,22 @@ private func widgetTimeText(_ date: Date) -> String {
 
 // MARK: - 中尺寸
 
+/// 栏标题文案：有套餐档次时用厂商名（配徽章），否则用完整显示名。
+private func widgetHeaderTitle(_ snapshot: WidgetSnapshot) -> String {
+    if let plan = snapshot.planName, !plan.isEmpty {
+        return snapshot.vendor
+    }
+    return snapshot.displayTitle
+}
+
+/// 标题是否以中文开头。中文字面比拉丁字母低，混排时只对拉丁标题做垂直补偿。
+private func widgetTitleStartsWithCJK(_ snapshot: WidgetSnapshot) -> Bool {
+    guard let scalar = widgetHeaderTitle(snapshot).unicodeScalars
+        .first(where: { !$0.properties.isWhitespace })
+    else { return false }
+    return (0x3400...0x4DBF).contains(scalar.value) || (0x4E00...0x9FFF).contains(scalar.value)
+}
+
 /// 中尺寸卡片是横向的，能并排显示多个来源，所以按来源数量切布局：
 /// 一个来源时铺满整张卡、数字放大；两个及以上时左右分栏。
 struct MediumWidgetView: View {
@@ -550,7 +566,14 @@ struct MediumWidgetView: View {
                         / CGFloat(snapshots.count))
                 HStack(alignment: .top, spacing: spacing) {
                     ForEach(snapshots) { snapshot in
-                        SourceColumn(snapshot: snapshot)
+                        // 只对「本栏拉丁标题 + 邻栏中文标题」的组合做垂直补偿，
+                        // 同为拉丁或同为中文的组合保持原位，避免被这条特殊规则带偏。
+                        let hasCJKNeighbor = snapshots.contains { other in
+                            other.id != snapshot.id && widgetTitleStartsWithCJK(other)
+                        }
+                        SourceColumn(
+                            snapshot: snapshot,
+                            alignTitleWithCJKNeighbor: hasCJKNeighbor)
                             .frame(width: columnWidth, height: geo.size.height, alignment: .topLeading)
                     }
                     Spacer(minLength: widgetRefreshClearance)
@@ -753,11 +776,7 @@ private struct WidgetSourceHeader: View {
     var badgeSize: CGFloat = 8
 
     private var titleText: String {
-        if let plan = snapshot.planName, !plan.isEmpty {
-            snapshot.vendor
-        } else {
-            snapshot.displayTitle
-        }
+        widgetHeaderTitle(snapshot)
     }
 
     var body: some View {
@@ -792,10 +811,17 @@ private struct SourceColumn: View {
     let snapshot: WidgetSnapshot
     /// 百分比主数字字号。单来源 46，多栏 30。
     var valueSize: CGFloat = 30
+    /// 邻栏标题以中文开头时，本栏（拉丁标题）需要下移一点做视觉对齐。
+    var alignTitleWithCJKNeighbor: Bool = false
     private let barHeight: CGFloat = 5
 
     private var isBalanceOnly: Bool {
         snapshot.primaryRemainingRatio == nil && snapshot.hasAnyBalance
+    }
+
+    /// 中文的字面比拉丁字母低；两栏混排时把拉丁标题下移 2pt，视觉顶边才齐。
+    private var titleTopNudge: CGFloat {
+        alignTitleWithCJKNeighbor && !widgetTitleStartsWithCJK(snapshot) ? 2 : 0
     }
 
     /// 双栏窄栏的基准字号；numberFitsWidth 会在它上下浮动，取能放下的最大值。
@@ -825,8 +851,9 @@ private struct SourceColumn: View {
     /// 数字用压缩字宽放到最大，中间的空隙已经被撑小；底部不再留一块空。
     private var balanceColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 标题、小标题与右栏保持同一字号，顶部文字才能对齐。
+            // 标题、小标题与右栏保持同一字号；仅有中文邻栏时做 2pt 垂直补偿。
             WidgetSourceHeader(snapshot: snapshot)
+                .padding(.top, titleTopNudge)
 
             Spacer(minLength: 4)
 

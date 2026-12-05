@@ -118,6 +118,23 @@ struct PngExportView: View {
                 }
             }
 
+            // MARK: README 展示图（合成数据，避免把真实余额放进仓库）
+            // 每个来源一张小卡，README 里用居中的 3+2 网格展示。
+            for snap in makeReadmeSnapshots() {
+                let card = ZStack(alignment: .topTrailing) {
+                    SmallWidgetView(snapshot: snap)
+                        .padding(
+                            .trailing,
+                            widgetSmallRowsUseFullWidth(snap) ? 0 : widgetRefreshClearance)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    WidgetRefreshButton()
+                }
+                .padding(EdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 18))
+                .frame(width: 164, height: 164)
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22))
+                try render(card, to: "readme_small_\(snap.id).png")
+            }
+
             // MARK: 中尺寸单来源矩阵（真实宽度 344 × 三种帧高）
             func singleViews(_ snap: WidgetSnapshot, source: WidgetSource, baseName: String) throws {
                 try render(QuotaWidgetEntryView(entry: QuotaEntry(date: Date(), allSnapshots: [snap], sources: [source], isPlaceholder: false))
@@ -286,4 +303,69 @@ struct WidgetPreviewContent: View {
             .frame(width: 640, height: 520)
             .background(Color(nsColor: .windowBackgroundColor))
     }
+}
+
+// MARK: - README 截图数据
+
+/// README 展示用的合成快照：数值全部是编的，避免把真实余额放进仓库截图。
+private func makeReadmeSnapshots() -> [WidgetSnapshot] {
+    let now = Date()
+    let day: TimeInterval = 86_400
+    return [
+        WidgetSnapshot(
+            id: "qwen-token-plan", vendor: "通义千问", title: "通义千问 Token Plan",
+            planName: "Pro 专业版",
+            primaryTitle: "每周", primaryRemainingRatio: 0.725,
+            primaryResetsAt: now.addingTimeInterval(3 * day),
+            secondaryWindows: [
+                WidgetWindow(
+                    id: "5h", title: "每 5 小时", remainingRatio: 0.998,
+                    resetsAt: now.addingTimeInterval(2 * 3_600)),
+                WidgetWindow(
+                    id: "monthly", title: "每月", remainingRatio: 0.81,
+                    resetsAt: now.addingTimeInterval(20 * day)),
+            ],
+            remainingDays: 29, updatedAt: now),
+        WidgetSnapshot(
+            id: "deepseek", vendor: "DeepSeek", title: "DeepSeek API 余额",
+            planName: nil, primaryTitle: nil, primaryRemainingRatio: nil,
+            primaryResetsAt: nil,
+            balanceRemaining: 128.60, balanceUnit: "CNY",
+            secondaryWindows: [], remainingDays: nil, updatedAt: now),
+        WidgetSnapshot(
+            id: "volcengine", vendor: "火山引擎", title: "火山引擎 方舟用量",
+            planName: nil, primaryTitle: nil, primaryRemainingRatio: nil,
+            primaryResetsAt: nil,
+            resourcePackages: [
+                WidgetResourcePackage(
+                    label: "节省计划剩余", remaining: 88, total: 100, unit: "CNY",
+                    expiresAt: now.addingTimeInterval(30 * day)),
+                WidgetResourcePackage(
+                    label: "账户可用余额", remaining: 0, total: nil, unit: "CNY",
+                    expiresAt: nil),
+            ],
+            secondaryWindows: [], remainingDays: nil, updatedAt: now),
+        WidgetSnapshot(
+            id: "cursor", vendor: "Cursor", title: "Cursor 订阅用量",
+            planName: "Premium",
+            primaryTitle: "每周", primaryRemainingRatio: 0.814,
+            primaryResetsAt: now.addingTimeInterval(3 * day),
+            balanceRemaining: 0, balanceUnit: "USD",
+            secondaryWindows: [], remainingDays: nil, updatedAt: now),
+        WidgetSnapshot(
+            id: "qoder", vendor: "Qoder CN", title: "Qoder CN 订阅用量",
+            planName: "高级版",
+            primaryTitle: "每月", primaryRemainingRatio: 0.89,
+            primaryResetsAt: now.addingTimeInterval(28 * day),
+            primaryTotalQuota: 6_000, primaryUnit: "Credits",
+            resourcePackages: [
+                WidgetResourcePackage(
+                    label: "附加资源包", remaining: 100, total: nil,
+                    unit: "Credits", expiresAt: nil),
+                WidgetResourcePackage(
+                    label: "Qwen 专属积分", remaining: 1_617, total: nil,
+                    unit: "Credits", expiresAt: nil),
+            ],
+            secondaryWindows: [], remainingDays: 28, updatedAt: now),
+    ]
 }
