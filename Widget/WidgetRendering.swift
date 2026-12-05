@@ -203,26 +203,58 @@ private struct WidgetPackageHero: View {
     var valueSize: CGFloat = 42
     /// 双栏里一栏只有约 118pt 宽，带年份的到期日会被截断，由调用方按空间决定。
     var compactDate: Bool = false
+    /// 窄栏里用压缩字宽换更大的字号：数字变高、横向仍放得下。
+    var numberWidth: Font.Width = .standard
+    /// 按可用宽度逐级挑字号。压缩字宽下 minimumScaleFactor 不稳定（会直接截断），
+    /// 交给 ViewThatFits 测量更可靠。
+    var numberFitsWidth: Bool = false
+    /// 双栏里小标题「账户余额 / 节省计划剩余」跟着放大，填满上半区。
+    var labelSize: CGFloat = 10
 
     private var ratio: Double? {
         guard let total = package.total, total > 0 else { return nil }
         return min(1, max(0, package.remaining / total))
     }
 
+    private var numberColor: Color {
+        ratio.map { WidgetPalette.color(remainingRatio: $0) } ?? .primary
+    }
+
+    private func numberText(_ value: String, size: CGFloat) -> some View {
+        Text(value)
+            .font(.system(size: size, weight: .bold, design: .rounded))
+            .fontWidth(numberWidth)
+            .monospacedDigit()
+            .lineLimit(1)
+            .foregroundStyle(numberColor)
+    }
+
+    @ViewBuilder
+    private var numberView: some View {
+        let value = widgetBalanceValue(package.remaining, unit: package.unit)
+        if numberFitsWidth {
+            // fixedSize 让每个候选按理想宽度参与测量，否则 Text 会靠截断“假装放得下”。
+            ViewThatFits(in: .horizontal) {
+                numberText(value, size: valueSize + 10).fixedSize(horizontal: true, vertical: false)
+                numberText(value, size: valueSize + 7).fixedSize(horizontal: true, vertical: false)
+                numberText(value, size: valueSize + 4).fixedSize(horizontal: true, vertical: false)
+                numberText(value, size: valueSize).fixedSize(horizontal: true, vertical: false)
+                numberText(value, size: valueSize - 4).fixedSize(horizontal: true, vertical: false)
+                numberText(value, size: valueSize - 8).fixedSize(horizontal: true, vertical: false)
+            }
+        } else {
+            numberText(value, size: valueSize)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(package.label ?? widgetBalanceLabel(package.unit))
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: labelSize, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text(widgetBalanceValue(package.remaining, unit: package.unit))
-                .font(.system(size: valueSize, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .foregroundStyle(
-                    ratio.map { WidgetPalette.color(remainingRatio: $0) } ?? .primary)
+            numberView
             if let total = package.total, total > 0, let ratio {
                 HStack(spacing: 4) {
                     Text("共 \(widgetBalanceValue(total, unit: package.unit))")
@@ -271,10 +303,10 @@ private func widgetShortDate(_ date: Date, includeYear: Bool = true) -> String {
         .string(from: date)
 }
 
-/// 小组件里只保留还有数字的附加资源包。
+/// 小尺寸里只保留还有数字的附加资源包。
 ///
-/// 余额为 0 的（例如节省计划之外的账户余额）在小组件里不再占一行：空间有限，
-/// 0 不提供信息量；完整列表仍可在主应用卡片里看到。
+/// 小卡空间有限，余额为 0 的行（例如节省计划之外的账户余额）不再占位；
+/// 中尺寸有富余空间，零余额照常显示。
 private func widgetVisiblePackages(
     _ packages: ArraySlice<WidgetResourcePackage>
 ) -> [WidgetResourcePackage] {
@@ -534,82 +566,19 @@ private struct SingleSourceMediumView: View {
             WidgetSourceHeader(snapshot: snapshot)
 
             if snapshot.isBalanceOnly {
-                // 纯余额型（如 DeepSeek）：居中大数字
+                // 纯余额型（如 DeepSeek、火山引擎节省计划）：主数字居中，
+                // 右侧放「共 / 到期 / 更新」，把单来源中尺寸的横向空白填满。
                 Spacer(minLength: 2)
-                if let firstPackage = snapshot.resourcePackages.first {
-                    WidgetPackageHero(package: firstPackage, valueSize: 48)
-                } else if let balance = snapshot.balanceRemaining {
-                    Text(widgetBalanceValue(balance, unit: snapshot.balanceUnit))
-                        .font(.system(size: 42, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .foregroundStyle(.primary)
-                    Text(widgetBalanceLabel(snapshot.balanceUnit))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                let extras = widgetVisiblePackages(snapshot.resourcePackages.dropFirst())
-                if !extras.isEmpty {
-                    widgetExtraPackageRows(extras, labelSize: 10, valueSize: 11)
-                        .padding(.top, 2)
-                }
-                // 「剩 X / 共 Y Credits」明细行：余额型也要显示，用户点名的关键信息
-                if let quota = widgetQuotaText(snapshot) {
-                    Text(quota)
-                        .font(.system(size: 9))
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .padding(.top, 2)
-                }
-                Spacer(minLength: 4)
+                balanceHero
+                Spacer(minLength: 2)
             } else {
-                // 百分比型（Qoder、Cursor）：大数字 + 进度条
-                if let ratio = snapshot.primaryRemainingRatio {
-                    Text(widgetPercent(ratio))
-                        .font(.system(size: 40, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                        .foregroundStyle(WidgetPalette.color(remainingRatio: ratio))
-                }
+                usageHero
+                Spacer(minLength: 2)
 
-                if let ratio = snapshot.primaryRemainingRatio {
-                    WidgetProgressBar(remainingRatio: ratio, height: 6)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 6)
-                }
-
-                // 「剩 X / 共 Y Credits」明细行：始终显示，只缩字号不消失。
-                // 这是用户点名的关键信息，任何降级路径都不能删除。
-                if let quota = widgetQuotaText(snapshot) {
-                    Text(quota)
-                        .font(.system(size: 9))
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                }
-            }
-
-            Spacer(minLength: 2)
-
-            // 底部横向并列：所有资源包 + 更新时间。
-            // 余额型没有资源包行，更新时间跟着主数字左对齐，不孤零零挂在右下角。
-            HStack(alignment: .center, spacing: 12) {
-                if snapshot.isBalanceOnly {
-                    Text(widgetTimeText(snapshot.updatedAt))
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                } else {
+                // 底部横向并列：所有资源包 + 更新时间。
+                HStack(alignment: .center, spacing: 12) {
                     WidgetResourcePackagesRow(packages: snapshot.resourcePackages)
-                }
-
-                Spacer()
-
-                if !snapshot.isBalanceOnly {
+                    Spacer()
                     Text(widgetTimeText(snapshot.updatedAt))
                         .font(.caption)
                         .foregroundStyle(.tertiary)
@@ -618,6 +587,105 @@ private struct SingleSourceMediumView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.vertical, 8)
+    }
+
+    /// 余额型单来源：左侧「小标题 + 大数字」，右侧一列「共 / 到期 / 更新」，
+    /// 信息左右铺开，不再是大数字右边留一大片空白。
+    private var balanceHero: some View {
+        let package = snapshot.resourcePackages.first
+        let unit = package?.unit ?? snapshot.balanceUnit
+        let remaining = package?.remaining ?? snapshot.balanceRemaining ?? 0
+        let total = package?.total
+        let ratio: Double? = {
+            guard let total, total > 0 else { return nil }
+            return min(1, max(0, remaining / total))
+        }()
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(package?.label ?? widgetBalanceLabel(unit))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text(widgetBalanceValue(remaining, unit: unit))
+                        .font(.system(size: 52, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .foregroundStyle(
+                            ratio.map { WidgetPalette.color(remainingRatio: $0) } ?? .primary)
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 3) {
+                    if let total, total > 0 {
+                        Text("共 \(widgetBalanceValue(total, unit: unit))")
+                            .monospacedDigit()
+                    }
+                    if let expiresAt = package?.expiresAt {
+                        Text("\(widgetShortDate(expiresAt))到期")
+                            .monospacedDigit()
+                    }
+                    Text(widgetTimeText(snapshot.updatedAt))
+                        .monospacedDigit()
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            }
+
+            if let ratio {
+                WidgetProgressBar(remainingRatio: ratio, height: 6)
+            }
+
+            // 中尺寸有空间，零余额（如火山引擎账户余额 ¥0.00）也照常显示，
+            // 用户能看到账户里到底还有没有钱。
+            let extras = Array(snapshot.resourcePackages.dropFirst())
+            if !extras.isEmpty {
+                widgetExtraPackageRows(extras, labelSize: 10, valueSize: 11)
+                    .padding(.top, 1)
+            }
+
+            // 「剩 X / 共 Y Credits」明细行：余额型也要显示，用户点名的关键信息
+            if let quota = widgetQuotaText(snapshot) {
+                Text(quota)
+                    .font(.system(size: 9))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
+        }
+    }
+
+    /// 百分比型单来源（Qoder、Cursor）：大数字 + 进度条 + 剩/共明细。
+    @ViewBuilder
+    private var usageHero: some View {
+        if let ratio = snapshot.primaryRemainingRatio {
+            Text(widgetPercent(ratio))
+                .font(.system(size: 40, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .foregroundStyle(WidgetPalette.color(remainingRatio: ratio))
+        }
+
+        if let ratio = snapshot.primaryRemainingRatio {
+            WidgetProgressBar(remainingRatio: ratio, height: 6)
+                .frame(maxWidth: .infinity)
+                .frame(height: 6)
+        }
+
+        // 「剩 X / 共 Y Credits」明细行：始终显示，只缩字号不消失。
+        // 这是用户点名的关键信息，任何降级路径都不能删除。
+        if let quota = widgetQuotaText(snapshot) {
+            Text(quota)
+                .font(.system(size: 9))
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
     }
 }
 
@@ -662,6 +730,9 @@ private struct WidgetResourcePackagesRow: View {
 /// 避免再拼「订阅用量」把右上角刷新按钮挤叠；没有档次时用完整显示名。
 private struct WidgetSourceHeader: View {
     let snapshot: WidgetSnapshot
+    /// 中尺寸双栏有富余高度，标题放大填满上半区；小尺寸/单来源保持默认。
+    var titleSize: CGFloat = 13
+    var badgeSize: CGFloat = 8
 
     private var titleText: String {
         if let plan = snapshot.planName, !plan.isEmpty {
@@ -674,7 +745,7 @@ private struct WidgetSourceHeader: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(titleText)
-                .font(.subheadline.weight(.semibold))
+                .font(.system(size: titleSize, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.4)
@@ -682,7 +753,7 @@ private struct WidgetSourceHeader: View {
                 .layoutPriority(1)
             if let plan = snapshot.planName, !plan.isEmpty {
                 Text(plan)
-                    .font(.system(size: 8, weight: .medium))
+                    .font(.system(size: badgeSize, weight: .medium))
                     .foregroundStyle(.tint)
                     .padding(.horizontal, 3)
                     .padding(.vertical, 0)
@@ -709,9 +780,16 @@ private struct SourceColumn: View {
         snapshot.primaryRemainingRatio == nil && snapshot.hasAnyBalance
     }
 
+    /// 只有金额、没有总额/进度条的余额栏（如 DeepSeek）：信息最少、留白最多，
+    /// 标题和小标题放大一号把上半区填满；有进度条的栏（如节省计划）保持原尺寸。
+    private var isSparseBalance: Bool {
+        isBalanceOnly && (snapshot.resourcePackages.first?.total ?? 0) <= 0
+    }
+
     /// DeepSeek 余额刻意比右边百分比更大。
     private var balanceHeroSize: CGFloat {
-        valueSize == 46 ? 48 : 40
+        // 双栏窄栏的基准字号；numberFitsWidth 会在它上下浮动，取能放下的最大值。
+        44
     }
 
     var body: some View {
@@ -732,19 +810,30 @@ private struct SourceColumn: View {
     }
 
     /// 标题 → 主数字区在中间居中 → 更新时间钉在栏底（两栏底部对齐）。
+    /// 标题 → 主数字区居中 → 更新时间钉在栏底（两栏底部对齐）。
+    /// 数字用压缩字宽放到最大，中间的空隙已经被撑小；底部不再留一块空。
     private var balanceColumn: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            WidgetSourceHeader(snapshot: snapshot)
+        VStack(alignment: .leading, spacing: 0) {
+            WidgetSourceHeader(
+                snapshot: snapshot,
+                titleSize: isSparseBalance ? 16 : 13,
+                badgeSize: isSparseBalance ? 9 : 8)
 
-            // 主数字独占剩余高度并垂直居中。内容比空间高时只压缩中间区，
-            // 不会把底部「更新时间」顶得比隔壁栏低。
+            Spacer(minLength: 4)
+
             VStack(alignment: .leading, spacing: 3) {
                 if let firstPackage = snapshot.resourcePackages.first {
                     WidgetPackageHero(
-                        package: firstPackage, valueSize: balanceHeroSize, compactDate: true)
+                        package: firstPackage,
+                        valueSize: balanceHeroSize,
+                        compactDate: true,
+                        numberWidth: .compressed,
+                        numberFitsWidth: true,
+                        labelSize: isSparseBalance ? 12 : 10)
                 } else if let balance = snapshot.balanceRemaining {
                     Text(widgetBalanceValue(balance, unit: snapshot.balanceUnit))
                         .font(.system(size: balanceHeroSize, weight: .semibold, design: .rounded))
+                        .fontWidth(.compressed)
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
@@ -754,7 +843,8 @@ private struct SourceColumn: View {
                 }
 
                 if snapshot.resourcePackages.count > 1 {
-                    let extras = widgetVisiblePackages(snapshot.resourcePackages.dropFirst())
+                    // 中尺寸双栏有富余空间，零余额的账户行也显示，不丢信息。
+                    let extras = Array(snapshot.resourcePackages.dropFirst())
                     if !extras.isEmpty {
                         widgetExtraPackageRows(extras)
                     }
@@ -771,13 +861,16 @@ private struct SourceColumn: View {
                         .padding(.top, 2)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+
+            Spacer(minLength: 4)
 
             Text(widgetTimeText(snapshot.updatedAt))
-                .font(.caption2)
+                .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
+        // 撑满栏高，上下两段 Spacer 才能把主数字居中、更新时间压到底。
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     /// 标题(+徽章) → 百分比 + 周期剩余 + 进度条 → 其余窗口 → Credits/底栏。
