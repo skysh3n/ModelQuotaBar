@@ -195,21 +195,28 @@ private struct ResourcePackageRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
-            if let total = package.total, total > 0 {
-                Text("\(Format.credits(package.remaining)) / \(Format.credits(total)) \(package.unit)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.primary)
-            } else {
-                Text("\(Format.credits(package.remaining)) \(package.unit)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.primary)
-            }
+            Text(valueText)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.primary)
         }
         if let expiresAt = package.expiresAt {
             Text("\(Format.absolute(expiresAt)) 到期")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
+    }
+
+    /// Credits 按整数展示；金额（CNY/USD 等）带币种符号保留两位小数。
+    private var valueText: String {
+        if package.unit.caseInsensitiveCompare("Credits") == .orderedSame {
+            if let total = package.total, total > 0 {
+                return "\(Format.credits(package.remaining)) / \(Format.credits(total)) \(package.unit)"
+            }
+            return "\(Format.credits(package.remaining)) \(package.unit)"
+        }
+        let remaining = CurrencySymbol.format(package.remaining, unit: package.unit)
+        guard let total = package.total else { return remaining }
+        return "\(remaining) / \(CurrencySymbol.format(total, unit: package.unit))"
     }
 
     /// 展示标签：优先资源包自带的 label，否则按单位兜底。

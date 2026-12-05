@@ -8,7 +8,7 @@ macOS 桌面小组件：一眼看到大模型套餐还剩多少。
 |------|--------|
 | **通义千问** Token Plan（个人版） | 5 小时 / 每周 / 每月剩余，用量包 Credits |
 | **DeepSeek** | 账户余额 |
-| **火山引擎** | 方舟 Coding Plan 的 5 小时 / 每周 / 每月额度 + 账户可用余额 |
+| **火山引擎** | 方舟 Coding Plan 的 5 小时 / 每周 / 每月额度 + 账户可用余额 + 本月节省计划抵扣 |
 | **Cursor** | 每周剩余 + Credits |
 | **Qoder CN** | 每月 Credits + 附加/专属资源包 |
 
@@ -77,7 +77,7 @@ TEAM_ID=你的TeamID ./scripts/install.sh
 |------|----------|------|
 | 通义千问 | 登录获取 | 选对「中国站 / 国际站」 |
 | DeepSeek | 粘贴 API Key | — |
-| 火山引擎 | 粘贴 Access Key ID + Secret Access Key | 建议用子账号，授予费用中心与方舟的只读权限 |
+| 火山引擎 | 粘贴 Access Key ID + Secret Access Key | 建议用子账号，授予 `BillingCenterReadOnlyAccess`（费用中心只读，含账单）与 `ArkReadOnlyAccess`（方舟只读） |
 | Cursor | 登录获取 | 尽量用邮箱或 GitHub；Google 登录在内嵌窗口里常被拦 |
 | Qoder CN | 登录获取 | 用阿里云账号 |
 
@@ -113,7 +113,8 @@ TEAM_ID=你的TeamID ./scripts/install.sh
 ## 限制（简要）
 
 - 千问目前只支持 **Token Plan 个人版**（不含团队版、Coding Plan）。
-- 火山引擎的 **Coding Plan 额度需要先订阅该套餐**；账户余额与套餐额度分别需要费用中心 / 方舟的只读权限，只授予其中一项时只显示对应部分。
+- 火山引擎的 **Coding Plan 额度需要先订阅该套餐**；账户余额、账单和套餐额度分别需要费用中心 / 方舟的只读权限，只授予其中一项时只显示对应部分。
+- 节省计划没有查询剩余额度的公开接口，卡片里显示的是**本月已抵扣金额**（来自费用中心账单，需要账单只读权限），不是剩余额度。
 - 千问 / Cursor / Qoder 用的是各官网控制台接口，对方改版时可能暂时不可用。
 - 登录态会过期，过期后在应用里重新登录一次即可。
 - 凭据保存在本机应用数据里（仅当前用户可读），不会上传到作者服务器。

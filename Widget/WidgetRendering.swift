@@ -154,6 +154,9 @@ struct SmallWidgetView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                if snapshot.resourcePackages.count > 1 {
+                    widgetExtraPackageRows(snapshot.resourcePackages.dropFirst())
+                }
                 // 余额型也要显示「剩 X / 共 Y」明细行（用户点名的信息）
                 if let quota = widgetQuotaText(snapshot) {
                     Text(quota)
@@ -200,6 +203,30 @@ private func widgetBalanceValue(_ value: Double, unit: String?) -> String {
 private func widgetBalanceLabel(_ unit: String?) -> String {
     if widgetIsCreditsUnit(unit) { return "用量包剩余" }
     return unit == "USD" ? "剩余 Credits" : "账户余额"
+}
+
+/// 余额型来源（没有时间窗口）下方的附加余额行，例如「本月节省计划抵扣 ¥12.34」。
+/// 纯余额布局只放大第一块资源包，其余用小字补在下面，不丢数据。
+private func widgetExtraPackageRows(
+    _ packages: ArraySlice<WidgetResourcePackage>
+) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+        ForEach(Array(packages.enumerated()), id: \.offset) { _, package in
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(package.label ?? widgetBalanceLabel(package.unit))
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(widgetBalanceValue(package.remaining, unit: package.unit))
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            }
+        }
+    }
 }
 
 /// 主窗口的「总量 / 剩余」，如「剩 1,174 / 共 2,000 Credits」。
@@ -429,17 +456,30 @@ private struct SingleSourceMediumView: View {
             if snapshot.isBalanceOnly {
                 // 纯余额型（如 DeepSeek）：居中大数字
                 Spacer(minLength: 2)
-                if let balance = snapshot.balanceRemaining {
+                if let firstPackage = snapshot.resourcePackages.first {
+                    Text(widgetBalanceValue(firstPackage.remaining, unit: firstPackage.unit))
+                        .font(.system(size: 42, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .foregroundStyle(.primary)
+                    Text(firstPackage.label ?? widgetBalanceLabel(firstPackage.unit))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else if let balance = snapshot.balanceRemaining {
                     Text(widgetBalanceValue(balance, unit: snapshot.balanceUnit))
                         .font(.system(size: 42, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
                         .foregroundStyle(.primary)
+                    Text(widgetBalanceLabel(snapshot.balanceUnit))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                Text(widgetBalanceLabel(snapshot.balanceUnit))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                if snapshot.resourcePackages.count > 1 {
+                    widgetExtraPackageRows(snapshot.resourcePackages.dropFirst())
+                }
                 // 「剩 X / 共 Y Credits」明细行：余额型也要显示，用户点名的关键信息
                 if let quota = widgetQuotaText(snapshot) {
                     Text(quota)
@@ -637,6 +677,10 @@ private struct SourceColumn: View {
                     Text(widgetBalanceLabel(snapshot.balanceUnit))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                }
+
+                if snapshot.resourcePackages.count > 1 {
+                    widgetExtraPackageRows(snapshot.resourcePackages.dropFirst())
                 }
 
                 // 余额型也要显示「剩 X / 共 Y」明细行（用户点名的信息）

@@ -2,13 +2,15 @@ import Foundation
 
 /// 火山引擎（方舟）额度来源。
 ///
-/// 火山引擎控制面接口用 Access Key 签名，不认普通 API Key。这里同时查两项：
+/// 火山引擎控制面接口用 Access Key 签名，不认普通 API Key。这里同时查三项：
 ///
 /// - `QueryBalanceAcct`（billing，GET）：账户可用余额；
-/// - `GetCodingPlanUsage`（ark，POST）：Coding Plan 的 5 小时 / 每周 / 每月额度。
+/// - `GetCodingPlanUsage`（ark，POST）：Coding Plan 的 5 小时 / 每周 / 每月额度；
+/// - `ListBillDetail`（billing，POST）：本月节省计划抵扣金额。
 ///
-/// 两个接口互相独立：AK 只授予了其中一边权限时，另一边失败不影响已有数据。
-/// 套餐未开通（`ResourceNotFound.Plan` 或状态为 `Reclaimed`）不算错误，只显示余额。
+/// 三项互相独立：AK 只授予了其中一部分权限时，其余失败不影响已有数据。
+/// 套餐未开通（`ResourceNotFound.Plan` 或状态为 `Reclaimed`）不算错误，只显示其余数据。
+/// 节省计划没有查询剩余额度的公开接口，账单里只有「已抵扣金额」，所以只能展示本月抵扣。
 ///
 /// 说明：`GetCodingPlanUsage` 未出现在公开文档里，社区实测可用（2026-12 复核网关
 /// 已识别该 Action）。返回的 `Percent` 是 0...100 的已用百分比，
@@ -21,7 +23,8 @@ public enum VolcengineProvider: QuotaProvider {
         summary: "查询火山方舟 Coding Plan 的 5 小时 / 每周 / 每月额度，并显示账户可用余额。",
         consoleURL: URL(string: "https://console.volcengine.com/ark/region:ark+cn-beijing/plan"),
         consoleHint:
-            "在控制台「访问控制 → 密钥管理」创建 Access Key（建议用子账号，并授予费用中心与方舟的只读权限），" +
+            "在控制台「访问控制 → 密钥管理」创建 Access Key（建议用子账号，授予 BillingCenterReadOnlyAccess " +
+            "与 ArkReadOnlyAccess 只读权限；节省计划抵扣来自账单，需要其中的账单只读权限），" +
             "把 Access Key ID 和 Secret Access Key 填进来。Secret 只在创建时显示一次。")
 
     public static let credentialFields: [CredentialField] = [
@@ -87,7 +90,21 @@ public enum VolcengineProvider: QuotaProvider {
                 session: session,
                 now: now)
         }
-        let (balanceResponse, planResponse) = await (balanceOutcome, planOutcome)
+        // 节省计划抵扣是账单口径的附加信息，失败不影响余额与套餐。
+        async let savingsOutcome = outcome {
+            try await call(
+                credential: credential,
+                action: "ListBillDetail",
+                version: billingVersion,
+                service: "billing",
+                method: "POST",
+                body: savingsRequestBody(period: billPeriod(for: now)),
+                extraQuery: [],
+                session: session,
+                now: now)
+        }
+        let (balanceResponse, planResponse, savingsResponse) =
+            await (balanceOutcome, planOutcome, savingsOutcome)
 
         var balance: BalanceDetails?
         var balanceError: QuotaError?
@@ -126,11 +143,24 @@ public enum VolcengineProvider: QuotaProvider {
             planError = error as? QuotaError ?? .network(error.localizedDescription)
         }
 
+        // 没有账单权限、接口报错、或本月没有抵扣，都只是没有这项数据。
+        var savingsDeduction: Double?
+        if case let .success(response) = savingsResponse,
+           response.error == nil,
+           let result = response.result
+        {
+            savingsDeduction = parseSavingsDeduction(result)
+        }
+
         guard balance != nil || plan != nil else {
             throw balanceError ?? planError ?? QuotaError.decoding("没有拿到余额或套餐额度")
         }
 
-        return combine(balance: balance, plan: plan, now: now)
+        return combine(
+            balance: balance,
+            plan: plan,
+            savingsDeduction: savingsDeduction,
+            now: now)
     }
 
     // MARK: - 请求
@@ -354,28 +384,73 @@ public enum VolcengineProvider: QuotaProvider {
         return (level, level, 3)
     }
 
-    /// 把余额与套餐合并成一个快照：套餐窗口在上，余额作为资源包行显示。
+    /// 本月节省计划抵扣金额。
+    ///
+    /// 费用中心没有「查节省计划实例/剩余额度」的公开接口，账单明细里只有已抵扣金额
+    /// （`SavingPlanDeductionDiscountAmount`）。这里按产品汇总查询当月账期，把每行的
+    /// 抵扣金额相加；没有抵扣或字段缺失时返回 nil。
+    static func parseSavingsDeduction(_ result: [String: Any]) -> Double? {
+        guard let rows = result["List"] as? [Any] else { return nil }
+        var total = 0.0
+        for row in rows {
+            guard let dict = row as? [String: Any] else { continue }
+            if let value = JSONSearch.number(dict["SavingPlanDeductionDiscountAmount"]) {
+                total += value
+            }
+        }
+        return total > 0 ? total : nil
+    }
+
+    /// 费用中心按北京时间切账期，格式 `yyyy-MM`。
+    static func billPeriod(for date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let parts = calendar.dateComponents([.year, .month], from: date)
+        return String(
+            format: "%04d-%02d",
+            parts.year ?? 1970,
+            parts.month ?? 1)
+    }
+
+    /// `ListBillDetail` 是 POST 接口，业务参数放在 JSON 体里。
+    /// 按账期 + 产品汇总，行数等于产品数，不需要翻页。
+    static func savingsRequestBody(period: String) -> String {
+        #"{"BillPeriod":"\#(period)","GroupPeriod":0,"GroupTerm":2,"Limit":300,"NeedRecordNum":0,"IgnoreZero":0}"#
+    }
+
+    /// 把余额、套餐与节省计划抵扣合并成一个快照：
+    /// 余额在前（没有套餐时作为主数字），节省计划抵扣作为附加行。
     ///
     /// 没有套餐时只显示余额；只有套餐、余额接口没权限时也能正常展示窗口。
     static func combine(
         balance: BalanceDetails?,
         plan: CodingPlanDetails?,
+        savingsDeduction: Double? = nil,
         now: Date = Date()
     ) -> QuotaSnapshot {
         let hasPlan = !(plan?.windows.isEmpty ?? true)
+        var packages: [ResourcePackageInfo] = []
+        if let balance {
+            packages.append(ResourcePackageInfo(
+                remaining: balance.available,
+                total: nil,
+                unit: "CNY",
+                label: "账户可用余额"))
+        }
+        if let savingsDeduction, savingsDeduction > 0 {
+            packages.append(ResourcePackageInfo(
+                remaining: savingsDeduction,
+                total: nil,
+                unit: "CNY",
+                label: "本月节省计划抵扣"))
+        }
         return QuotaSnapshot(
             planName: hasPlan ? "Coding Plan" : nil,
             // 有套餐时统一写 VALID，避免卡片右上角把正常状态标成橙色。
             status: hasPlan ? "VALID" : nil,
             isAvailable: balance.map { $0.available > 0 },
             windows: plan?.windows ?? [],
-            balance: balance.map {
-                CreditBalance(
-                    remaining: $0.available,
-                    total: nil,
-                    unit: "CNY",
-                    label: "账户可用余额")
-            },
+            resourcePackages: packages,
             updatedAt: now)
     }
 
