@@ -24,7 +24,10 @@ struct ProviderCardView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(.quaternary.opacity(0.6), lineWidth: 0.5))
     }
 
     // MARK: - 标题
@@ -57,6 +60,7 @@ struct ProviderCardView: View {
                 balanceHero(balance, isAvailable: snapshot.isAvailable)
                 // 多块资源包时，第一块已经在 hero 里显示，其余的单独列出。
                 if snapshot.resourcePackages.count > 1 {
+                    Divider().opacity(0.6)
                     resourcePackageRows(snapshot.resourcePackages.dropFirst())
                 }
             } else {
@@ -72,6 +76,7 @@ struct ProviderCardView: View {
                 }
                 // 资源包列表：每块一行，显示标签、剩余/总量、到期时间。
                 if !snapshot.resourcePackages.isEmpty {
+                    Divider().opacity(0.6)
                     resourcePackageRows(snapshot.resourcePackages)
                 }
             }
@@ -102,17 +107,21 @@ struct ProviderCardView: View {
     }
 
     private func balanceHero(_ balance: CreditBalance, isAvailable: Bool?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(CurrencySymbol.format(balance.remaining, unit: balance.unit))
-                    .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(isAvailable == false ? Color.orange : Color.primary)
-                // 优先使用资源包自带的 label；否则按单位兜底。
-                Text(balance.label ?? balanceLabel(for: balance.unit))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
+        VStack(alignment: .leading, spacing: 6) {
+            if let total = balance.total, total > 0 {
+                packageHero(balance, total: total)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(CurrencySymbol.format(balance.remaining, unit: balance.unit))
+                        .font(.system(size: 28, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(isAvailable == false ? Color.orange : Color.primary)
+                    // 优先使用资源包自带的 label；否则按单位兜底。
+                    Text(balance.label ?? balanceLabel(for: balance.unit))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
             }
             if isAvailable == false {
                 Text("余额不足，API 调用会被拒绝")
@@ -120,6 +129,53 @@ struct ProviderCardView: View {
                     .foregroundStyle(.orange)
             }
         }
+    }
+
+    /// 有总量时的大号展示：小标题 + 剩余 / 总额 + 百分比胶囊 + 进度条 + 到期信息。
+    /// 节省计划用这一套（「有多少、剩多少」一眼可见）。
+    private func packageHero(_ balance: CreditBalance, total: Double) -> some View {
+        let ratio = min(1, max(0, balance.remaining / total))
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(balance.label ?? balanceLabel(for: balance.unit))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .help("剩余按总量减去账单累计抵扣估算，账单 T+1 更新，可能比控制台略滞后。")
+                Spacer()
+                percentBadge(ratio)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(CurrencySymbol.format(balance.remaining, unit: balance.unit))
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(QuotaPalette.color(remainingRatio: ratio))
+                    .contentTransition(.numericText())
+                Text("/ 共 \(CurrencySymbol.format(total, unit: balance.unit))")
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            QuotaProgressBar(remainingRatio: ratio, height: 6)
+            if let expiresAt = balance.expiresAt {
+                Text("\(Format.day(expiresAt)) 到期")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        // 刷新后数字与进度条平滑过渡，不是整块闪一下。
+        .animation(.easeOut(duration: 0.4), value: balance.remaining)
+    }
+
+    /// 剩余百分比胶囊，颜色跟随剩余比例（低额度变橙 / 红）。
+    private func percentBadge(_ ratio: Double) -> some View {
+        let color = QuotaPalette.color(remainingRatio: ratio)
+        return Text("剩 \(Int((ratio * 100).rounded()))%")
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.12), in: Capsule())
     }
 
     /// 按单位推断兜底标签：Credits →「用量包剩余」，其他 →「账户余额」。
@@ -185,24 +241,31 @@ struct ProviderCardView: View {
 
 // MARK: - 资源包行
 
-/// 一块资源包的展示行：标签 + 剩余/总量 + 到期时间。
+/// 一块资源包的展示行：标签 + 剩余/总量 + 进度条 + 到期时间。
 private struct ResourcePackageRow: View {
     let package: ResourcePackageInfo
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(displayLabel)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(valueText)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.primary)
-        }
-        if let expiresAt = package.expiresAt {
-            Text("\(Format.absolute(expiresAt)) 到期")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(displayLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(valueText)
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.primary)
+            }
+            if let total = package.total, total > 0 {
+                QuotaProgressBar(
+                    remainingRatio: min(1, max(0, package.remaining / total)),
+                    height: 3)
+            }
+            if let expiresAt = package.expiresAt {
+                Text("\(Format.day(expiresAt)) 到期")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
         }
     }
 
@@ -232,5 +295,34 @@ private struct ResourcePackageRow: View {
             return "用量包剩余"
         }
         return "账户余额"
+    }
+}
+
+// MARK: - 进度条
+
+/// 剩余比例进度条，填充的是「还剩多少」，与卡片上的文案同向。
+private struct QuotaProgressBar: View {
+    let remainingRatio: Double
+    var height: CGFloat = 5
+
+    private var color: Color {
+        QuotaPalette.color(remainingRatio: remainingRatio)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [color, color.opacity(0.55)],
+                            startPoint: .leading,
+                            endPoint: .trailing))
+                    .frame(width: max(0, geometry.size.width * remainingRatio))
+                    .animation(.easeOut(duration: 0.45), value: remainingRatio)
+            }
+        }
+        .frame(height: height)
     }
 }

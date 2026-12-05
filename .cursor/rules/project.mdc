@@ -5,7 +5,7 @@ alwaysApply: true
 
 # 项目概览
 
-macOS 应用 + 桌面小组件，查询大模型额度（通义千问 Token Plan、DeepSeek 余额、火山引擎余额 / 方舟 Coding Plan / 节省计划抵扣、Cursor 订阅用量）。
+macOS 应用 + 桌面小组件，查询大模型额度（通义千问 Token Plan、DeepSeek 余额、火山引擎余额 / 方舟 Coding Plan / 节省计划剩余、Cursor 订阅用量）。
 
 - `Sources/QuotaCore/`：核心逻辑，主应用与小组件扩展**都直接编译这份源码**（不是 Swift Package 依赖）。不要在这里 import WidgetKit / SwiftUI 之类的 UI 框架（`WidgetSource.swift` 例外）。
 - `App/`：主应用（SwiftUI，无沙盒）。`Widget/`：小组件扩展（有沙盒）。
@@ -14,6 +14,7 @@ macOS 应用 + 桌面小组件，查询大模型额度（通义千问 Token Plan
 
 # 构建与测试
 
+- 改完代码的默认流程：`./scripts/verify.sh`（fast）= `./scripts/test.sh` + `CONFIGURATION=Debug ./scripts/install.sh`，装到 `/Applications/大模型额度.app` 并启动；需要 release 产物用 `./scripts/verify.sh full`。约定细节见根目录 `CLAUDE.md`。
 - 测试：`./scripts/test.sh`（不用 `swift test`，测试执行器在 `Tests/QuotaCoreTests/TestSupport.swift`）。
 - 包清单自检：`swift build`。`Package.swift` 的 target 固定在 Swift 5 语言模式，和 Xcode 工程的 `SWIFT_VERSION = 5.0` 对齐。
 - 构建：`./scripts/build.sh`，只验证编译用 `NO_SIGN=1 ./scripts/build.sh`。产物在 `dist/`。

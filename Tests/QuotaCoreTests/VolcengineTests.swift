@@ -8,9 +8,9 @@ enum VolcengineTests {
         ("解析账户余额", testParseBalance),
         ("解析 Coding Plan 三个窗口并排序", testParseCodingPlan),
         ("Reclaimed 状态视为未开通", testReclaimed),
-        ("余额 + 套餐合并快照", testCombine),
-        ("解析节省计划抵扣金额", testParseSavingsDeduction),
-        ("账期按北京时间取月", testBillPeriod),
+        ("余额 + 套餐 + 节省计划合并快照", testCombine),
+        ("解析节省计划配置编码", testSavingsConfigurationCode),
+        ("账期按北京时间切月", testBillPeriod),
         ("缺少 AK/SK 在请求前报错", testMissingCredentials),
         ("元数据与凭据字段", testMetadata),
     ])
@@ -111,36 +111,44 @@ enum VolcengineTests {
     static func testCombine() throws {
         let balanceResult = try jsonObject(#"{"AvailableBalance":"77.01","CashBalance":"83.01"}"#) as? [String: Any]
         let planResult = try jsonObject(codingPlanJSON) as? [String: Any]
+        let savings = VolcengineProvider.SavingsPlanDetails(
+            total: 800,
+            remaining: 576.4,
+            deductedThisMonth: 12.5,
+            expiresAt: fixedDate)
         let snapshot = VolcengineProvider.combine(
             balance: VolcengineProvider.parseBalance(try Expect.notNil(balanceResult)),
             plan: VolcengineProvider.parseCodingPlan(try Expect.notNil(planResult)),
-            savingsDeduction: 576.4,
+            savings: savings,
             now: fixedDate)
 
         try Expect.equal(snapshot.planName, "Coding Plan")
         try Expect.equal(snapshot.status, "VALID")
         try Expect.equal(snapshot.isAvailable, true)
         try Expect.equal(snapshot.windows.count, 3)
-        try Expect.equal(snapshot.resourcePackages.count, 2)
-        try Expect.equal(try Expect.notNil(snapshot.balance).remaining, 77.01, accuracy: 1e-9)
-        try Expect.equal(try Expect.notNil(snapshot.balance).unit, "CNY")
-        try Expect.equal(try Expect.notNil(snapshot.balance).label, "账户可用余额")
-        let savings = try Expect.notNil(snapshot.resourcePackages.last)
-        try Expect.equal(savings.label, "本月节省计划抵扣")
-        try Expect.equal(savings.remaining, 576.4, accuracy: 1e-9)
-        try Expect.equal(savings.unit, "CNY")
+        // 节省计划在最前（无套餐时当主数字）；剩余能算出来时不再单列本月抵扣。
+        try Expect.equal(snapshot.resourcePackages.map(\.label), ["节省计划剩余", "账户可用余额"])
+        let planPackage = try Expect.notNil(snapshot.resourcePackages.first)
+        try Expect.equal(planPackage.remaining, 576.4, accuracy: 1e-9)
+        try Expect.equal(try Expect.notNil(planPackage.total), 800, accuracy: 1e-9)
+        try Expect.equal(planPackage.expiresAt, fixedDate)
+        let balance = try Expect.notNil(snapshot.resourcePackages.last)
+        try Expect.equal(balance.label, "账户可用余额")
+        try Expect.equal(balance.remaining, 77.01, accuracy: 1e-9)
+        try Expect.equal(balance.unit, "CNY")
 
-        // 只有余额时：没有窗口，卡片走余额 hero，抵扣作为第二行。
+        // 只有余额时：没有窗口，卡片走余额 hero；有节省计划时它排第一。
         let balanceOnly = VolcengineProvider.combine(
             balance: VolcengineProvider.parseBalance(try Expect.notNil(balanceResult)),
             plan: nil,
-            savingsDeduction: 12.5,
+            savings: savings,
             now: fixedDate)
         try Expect.isNil(balanceOnly.planName)
         try Expect.isTrue(balanceOnly.windows.isEmpty)
         try Expect.equal(balanceOnly.resourcePackages.count, 2)
+        try Expect.equal(balanceOnly.resourcePackages.first?.label, "节省计划剩余")
 
-        // 没有抵扣时只有余额一块。
+        // 没有节省计划时只有余额一块。
         let noSavings = VolcengineProvider.combine(
             balance: VolcengineProvider.parseBalance(try Expect.notNil(balanceResult)),
             plan: nil,
@@ -148,26 +156,14 @@ enum VolcengineTests {
         try Expect.equal(noSavings.resourcePackages.count, 1)
     }
 
-    static func testParseSavingsDeduction() throws {
-        let result = try jsonObject("""
-        {
-          "List": [
-            {"Product": "ark_bd", "SavingPlanDeductionDiscountAmount": "576.400000"},
-            {"Product": "Doubao-image-generation", "SavingPlanDeductionDiscountAmount": 23.6},
-            {"Product": "ecs", "SavingPlanDeductionDiscountAmount": "0"}
-          ],
-          "Total": 3
-        }
-        """) as? [String: Any]
-        let total = try Expect.notNil(
-            VolcengineProvider.parseSavingsDeduction(try Expect.notNil(result)))
-        try Expect.equal(total, 600.0, accuracy: 1e-9)
-
-        let empty = try jsonObject(#"{"List": []}"#) as? [String: Any]
-        try Expect.isNil(VolcengineProvider.parseSavingsDeduction(try Expect.notNil(empty)))
-
-        let zero = try jsonObject(#"{"List": [{"SavingPlanDeductionDiscountAmount": "0"}]}"#) as? [String: Any]
-        try Expect.isNil(VolcengineProvider.parseSavingsDeduction(try Expect.notNil(zero)))
+    static func testSavingsConfigurationCode() throws {
+        try Expect.equal(
+            VolcengineProvider.totalFromConfigurationCode("AI_SavingsPlans_pack_80_1m"),
+            80)
+        try Expect.equal(
+            VolcengineProvider.totalFromConfigurationCode("AI_SavingsPlans_pack_800.50_12m"),
+            800.5)
+        try Expect.isNil(VolcengineProvider.totalFromConfigurationCode("AI_SavingsPlans"))
     }
 
     static func testBillPeriod() throws {
@@ -178,10 +174,12 @@ enum VolcengineTests {
         let november = ISO8601DateFormatter().date(from: "2026-11-30T15:59:59Z")!
         try Expect.equal(VolcengineProvider.billPeriod(for: november), "2026-11")
 
-        // 账单查询按账期 + 产品汇总，行数等于产品数。
+        // 跨月计划要覆盖生效月到失效月的每个账期。
+        let start = ISO8601DateFormatter().date(from: "2026-12-05T16:34:36+08:00")!
+        let end = ISO8601DateFormatter().date(from: "2027-01-05T15:59:59+08:00")!
         try Expect.equal(
-            VolcengineProvider.savingsRequestBody(period: "2026-12"),
-            #"{"BillPeriod":"2026-12","GroupPeriod":0,"GroupTerm":2,"Limit":300,"NeedRecordNum":0,"IgnoreZero":0}"#)
+            VolcengineProvider.billPeriods(from: start, to: end),
+            ["2026-12", "2027-01"])
     }
 
     static func testMissingCredentials() throws {
@@ -236,8 +234,9 @@ enum VolcengineTests {
 enum VolcengineNetworkTests {
     static let suite = TestSuite("火山引擎 · 网络请求", [
         ("并发查余额与套餐并合并", testSuccessCombines),
-        ("本月节省计划抵扣并入卡片", testSavingsDeductionShown),
-        ("没有抵扣时不显示附加行", testNoSavingsRow),
+        ("按实例与账单算出节省计划总额和剩余", testSavingsPlanTotalAndRemaining),
+        ("抵扣行缺少实例 ID 时只显示本月抵扣", testSavingsRemainingUnavailable),
+        ("没有节省计划时不显示附加行", testNoSavingsRow),
         ("账单无权限时不影响其它数据", testSavingsDeniedIgnored),
         ("套餐未开通时仍显示余额", testPlanNotSubscribed),
         ("余额无权限时仍显示套餐", testBalanceDeniedStillShowsPlan),
@@ -269,7 +268,7 @@ enum VolcengineNetworkTests {
         try Expect.equal(snapshot.isAvailable, true)
     }
 
-    static func testSavingsDeductionShown() throws {
+    static func testSavingsPlanTotalAndRemaining() throws {
         defer { MockURLProtocol.handler = nil }
         MockURLProtocol.handler = { request in
             switch action(of: request) {
@@ -277,11 +276,16 @@ enum VolcengineNetworkTests {
                 return response(200, balanceJSON, request)
             case "GetCodingPlanUsage":
                 return response(200, planEnvelopeJSON, request)
+            case "ListAvailableInstances":
+                guard request.httpMethod == "POST" else {
+                    return response(400, "{}", request)
+                }
+                return response(200, savingsInstanceJSON, request)
             case "ListBillDetail":
                 guard request.httpMethod == "POST" else {
                     return response(400, "{}", request)
                 }
-                return response(200, savingsJSON, request)
+                return response(200, savingsDetailJSON, request)
             default:
                 return response(404, "{}", request)
             }
@@ -294,12 +298,54 @@ enum VolcengineNetworkTests {
                 now: fixedDate)
         }
         try Expect.equal(snapshot.windows.count, 3)
-        try Expect.equal(snapshot.resourcePackages.count, 2)
-        try Expect.equal(try Expect.notNil(snapshot.balance).label, "账户可用余额")
-        let savings = try Expect.notNil(snapshot.resourcePackages.last)
-        try Expect.equal(savings.label, "本月节省计划抵扣")
-        try Expect.equal(savings.remaining, 576.4, accuracy: 1e-9)
-        try Expect.equal(savings.unit, "CNY")
+        try Expect.equal(
+            snapshot.resourcePackages.map(\.label),
+            ["节省计划剩余", "账户可用余额"])
+        let plan = try Expect.notNil(snapshot.resourcePackages.first)
+        try Expect.equal(plan.remaining, 74, accuracy: 1e-9)
+        try Expect.equal(try Expect.notNil(plan.total), 80, accuracy: 1e-9)
+        try Expect.equal(plan.unit, "CNY")
+        _ = try Expect.notNil(plan.expiresAt)
+    }
+
+    static func testSavingsRemainingUnavailable() throws {
+        defer { MockURLProtocol.handler = nil }
+        MockURLProtocol.handler = { request in
+            switch action(of: request) {
+            case "QueryBalanceAcct":
+                return response(200, balanceJSON, request)
+            case "ListAvailableInstances":
+                return response(200, savingsInstanceJSON, request)
+            case "ListBillDetail":
+                return response(200, """
+                {
+                  "Result": {
+                    "List": [
+                      {"SavingPlanDeductionDiscountAmount": "6.000000"}
+                    ],
+                    "Total": 1
+                  }
+                }
+                """, request)
+            default:
+                return response(404, "{}", request)
+            }
+        }
+
+        let snapshot = try runAsync {
+            try await VolcengineProvider.fetchSnapshot(
+                credential: testCredential,
+                session: mockSession(),
+                now: fixedDate)
+        }
+        // 抵扣行没带 SpID，无法归到具体计划上，剩余金额不硬算。
+        try Expect.equal(
+            snapshot.resourcePackages.map(\.label),
+            ["本月节省计划抵扣", "账户可用余额"])
+        try Expect.equal(
+            try Expect.notNil(snapshot.resourcePackages.first).remaining,
+            6,
+            accuracy: 1e-9)
     }
 
     static func testNoSavingsRow() throws {
@@ -308,8 +354,8 @@ enum VolcengineNetworkTests {
             switch action(of: request) {
             case "QueryBalanceAcct":
                 return response(200, balanceJSON, request)
-            case "ListBillDetail":
-                return response(200, #"{"Result":{"List":[],"Total":0}}"#, request)
+            case "ListAvailableInstances":
+                return response(200, #"{"Result":{"InstanceList":[]}}"#, request)
             default:
                 return response(404, "{}", request)
             }
@@ -331,7 +377,7 @@ enum VolcengineNetworkTests {
             switch action(of: request) {
             case "QueryBalanceAcct":
                 return response(200, balanceJSON, request)
-            case "ListBillDetail":
+            case "ListAvailableInstances":
                 return response(403, """
                 {"ResponseMetadata":{"Error":{"Code":"AccessDenied","Message":"no bill permission"}}}
                 """, request)
@@ -456,15 +502,41 @@ enum VolcengineNetworkTests {
     }
     """
 
-    private static let savingsJSON = """
+    private static let savingsInstanceJSON = """
     {
-      "ResponseMetadata": {"RequestId":"r3","Action":"ListBillDetail","Version":"2022-01-01","Service":"billing"},
+      "ResponseMetadata": {"RequestId":"r3","Action":"ListAvailableInstances","Version":"2022-01-01","Service":"billing"},
+      "Result": {
+        "InstanceList": [
+          {
+            "InstanceID": "Spn-TEST",
+            "Product": "AI-SavingsPlans",
+            "ConfigurationCode": "AI_SavingsPlans_pack_80_1m",
+            "BeginTime": "2026-12-05T16:34:36+08:00",
+            "ExpiredTime": "2027-01-05T15:59:59+08:00",
+            "Status": "Running"
+          },
+          {
+            "InstanceID": "i-other",
+            "Product": "ECS",
+            "ConfigurationCode": "ecs.g7.large",
+            "Status": "Running"
+          }
+        ]
+      }
+    }
+    """
+
+    private static let savingsDetailJSON = """
+    {
+      "ResponseMetadata": {"RequestId":"r4","Action":"ListBillDetail","Version":"2022-01-01","Service":"billing"},
       "Result": {
         "List": [
-          {"Product": "ark_bd", "SavingPlanDeductionDiscountAmount": "500.400000"},
-          {"Product": "ark_bd", "SavingPlanDeductionDiscountAmount": "76.0"}
+          {"Product": "ark_bd", "SavingPlanDeductionDiscountAmount": "2.000000", "SavingPlanDeductionSpID": "Spn-TEST"},
+          {"Product": "ark_bd", "SavingPlanDeductionDiscountAmount": 4.0, "SavingPlanDeductionSpID": "Spn-TEST"},
+          {"Product": "ark_bd", "SavingPlanDeductionDiscountAmount": "0", "SavingPlanDeductionSpID": "Spn-TEST"},
+          {"Product": "ecs"}
         ],
-        "Total": 2
+        "Total": 4
       }
     }
     """

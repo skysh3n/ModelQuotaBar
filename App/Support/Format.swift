@@ -48,6 +48,31 @@ enum Format {
     static func absolute(_ date: Date) -> String {
         absoluteFormatter.string(from: date)
     }
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日"
+        return formatter
+    }()
+
+    private static let dayWithYearFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日"
+        return formatter
+    }()
+
+    /// `1月5日` / `2027年1月5日` 这类只到天的日期，用于资源包到期。
+    ///
+    /// 到期时间通常不关心时分（控制台也只给日期），保留时分反而显得精确得可疑；
+    /// 只有跨年时才带年份，避免「1月5日」分不清是哪一年。
+    static func day(_ date: Date, now: Date = Date()) -> String {
+        let calendar = Calendar(identifier: .gregorian)
+        let sameYear =
+            calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        return (sameYear ? dayFormatter : dayWithYearFormatter).string(from: date)
+    }
 }
 
 /// 剩余额度对应的警示色。

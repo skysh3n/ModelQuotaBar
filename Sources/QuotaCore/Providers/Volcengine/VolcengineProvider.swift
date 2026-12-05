@@ -6,11 +6,13 @@ import Foundation
 ///
 /// - `QueryBalanceAcct`（billing，GET）：账户可用余额；
 /// - `GetCodingPlanUsage`（ark，POST）：Coding Plan 的 5 小时 / 每周 / 每月额度；
-/// - `ListBillDetail`（billing，POST）：本月节省计划抵扣金额。
+/// - `ListAvailableInstances` + `ListBillDetail`（billing，POST）：节省计划的总额、
+///   剩余估算与本月抵扣金额。
 ///
-/// 三项互相独立：AK 只授予了其中一部分权限时，其余失败不影响已有数据。
+/// 各项互相独立：AK 只授予了其中一部分权限时，其余失败不影响已有数据。
 /// 套餐未开通（`ResourceNotFound.Plan` 或状态为 `Reclaimed`）不算错误，只显示其余数据。
-/// 节省计划没有查询剩余额度的公开接口，账单里只有「已抵扣金额」，所以只能展示本月抵扣。
+/// 节省计划没有查询剩余额度的公开接口：总额从实例的配置编码解析，剩余由总额减去
+/// 账单累计抵扣估算（账单 T+1，比控制台略滞后）；估算不出来时只展示本月抵扣。
 ///
 /// 说明：`GetCodingPlanUsage` 未出现在公开文档里，社区实测可用（2026-12 复核网关
 /// 已识别该 Action）。返回的 `Percent` 是 0...100 的已用百分比，
@@ -20,7 +22,7 @@ public enum VolcengineProvider: QuotaProvider {
         id: ProviderID("volcengine"),
         vendor: "火山引擎",
         plan: "方舟用量",
-        summary: "查询火山方舟 Coding Plan 的 5 小时 / 每周 / 每月额度，并显示账户可用余额。",
+        summary: "查询火山方舟 Coding Plan 的 5 小时 / 每周 / 每月额度，并显示节省计划剩余与账户余额。",
         consoleURL: URL(string: "https://console.volcengine.com/ark/region:ark+cn-beijing/plan"),
         consoleHint:
             "在控制台「访问控制 → 密钥管理」创建 Access Key（建议用子账号，授予 BillingCenterReadOnlyAccess " +
@@ -90,21 +92,13 @@ public enum VolcengineProvider: QuotaProvider {
                 session: session,
                 now: now)
         }
-        // 节省计划抵扣是账单口径的附加信息，失败不影响余额与套餐。
-        async let savingsOutcome = outcome {
-            try await call(
-                credential: credential,
-                action: "ListBillDetail",
-                version: billingVersion,
-                service: "billing",
-                method: "POST",
-                body: savingsRequestBody(period: billPeriod(for: now)),
-                extraQuery: [],
-                session: session,
-                now: now)
-        }
-        let (balanceResponse, planResponse, savingsResponse) =
-            await (balanceOutcome, planOutcome, savingsOutcome)
+        // 节省计划信息来自订阅实例 + 账单抵扣，失败不影响余额与套餐。
+        async let savingsSummary = fetchSavingsSummary(
+            credential: credential,
+            session: session,
+            now: now)
+        let (balanceResponse, planResponse, savings) =
+            await (balanceOutcome, planOutcome, savingsSummary)
 
         var balance: BalanceDetails?
         var balanceError: QuotaError?
@@ -143,15 +137,7 @@ public enum VolcengineProvider: QuotaProvider {
             planError = error as? QuotaError ?? .network(error.localizedDescription)
         }
 
-        // 没有账单权限、接口报错、或本月没有抵扣，都只是没有这项数据。
-        var savingsDeduction: Double?
-        if case let .success(response) = savingsResponse,
-           response.error == nil,
-           let result = response.result
-        {
-            savingsDeduction = parseSavingsDeduction(result)
-        }
-
+        // 没有账单权限、接口报错、或没有节省计划，都只是没有这项数据。
         guard balance != nil || plan != nil else {
             throw balanceError ?? planError ?? QuotaError.decoding("没有拿到余额或套餐额度")
         }
@@ -159,7 +145,7 @@ public enum VolcengineProvider: QuotaProvider {
         return combine(
             balance: balance,
             plan: plan,
-            savingsDeduction: savingsDeduction,
+            savings: savings,
             now: now)
     }
 
@@ -384,21 +370,229 @@ public enum VolcengineProvider: QuotaProvider {
         return (level, level, 3)
     }
 
-    /// 本月节省计划抵扣金额。
+    // MARK: - 节省计划
+
+    struct SavingsPlanDetails: Equatable {
+        let total: Double?
+        let remaining: Double?
+        let deductedThisMonth: Double?
+        let expiresAt: Date?
+    }
+
+    /// 查询订阅里的节省计划实例，并按账单抵扣估算剩余金额。
     ///
-    /// 费用中心没有「查节省计划实例/剩余额度」的公开接口，账单明细里只有已抵扣金额
-    /// （`SavingPlanDeductionDiscountAmount`）。这里按产品汇总查询当月账期，把每行的
-    /// 抵扣金额相加；没有抵扣或字段缺失时返回 nil。
-    static func parseSavingsDeduction(_ result: [String: Any]) -> Double? {
-        guard let rows = result["List"] as? [Any] else { return nil }
-        var total = 0.0
-        for row in rows {
-            guard let dict = row as? [String: Any] else { continue }
-            if let value = JSONSearch.number(dict["SavingPlanDeductionDiscountAmount"]) {
-                total += value
+    /// 费用中心没有「查节省计划剩余额度」的公开接口：
+    /// - 实例接口（`ListAvailableInstances`）给出配置编码，例如
+    ///   `AI_SavingsPlans_pack_80_1m`，从中解析总额（80 元）；
+    /// - 抵扣金额只在账单明细口径（`GroupPeriod=2`）里有值，汇总口径全是空串，
+    ///   所以必须按账期逐页累加 `SavingPlanDeductionDiscountAmount`。
+    ///
+    /// 剩余 = 总额 − 生效期内账单累计抵扣。账单是 T+1 的，结果会比控制台略滞后。
+    /// 任何一个环节失败都退回「只有本月抵扣」，不硬编剩余数字。
+    static func fetchSavingsSummary(
+        credential: ProviderCredential,
+        session: URLSession,
+        now: Date
+    ) async -> SavingsPlanDetails? {
+        guard let instanceResponse = try? await call(
+            credential: credential,
+            action: "ListAvailableInstances",
+            version: billingVersion,
+            service: "billing",
+            method: "POST",
+            body: #"{"MaxResults":100}"#,
+            extraQuery: [],
+            session: session,
+            now: now),
+            let instanceResult = instanceResponse.result
+        else { return nil }
+
+        struct Plan {
+            let id: String
+            let total: Double?
+            let begin: Date?
+            let expiresAt: Date?
+            let status: String
+        }
+
+        let rows = instanceResult["InstanceList"] as? [Any] ?? []
+        let plans: [Plan] = rows.compactMap { row in
+            guard let dict = row as? [String: Any],
+                  let product = JSONSearch.string(dict["Product"]),
+                  product.caseInsensitiveCompare("AI-SavingsPlans") == .orderedSame,
+                  let id = JSONSearch.string(dict["InstanceID"])
+            else { return nil }
+            return Plan(
+                id: id,
+                total: totalFromConfigurationCode(
+                    JSONSearch.string(dict["ConfigurationCode"]) ?? ""),
+                begin: parseInstanceDate(JSONSearch.string(dict["BeginTime"])),
+                expiresAt: parseInstanceDate(JSONSearch.string(dict["ExpiredTime"])),
+                status: JSONSearch.string(dict["Status"]) ?? "")
+        }
+        let running = plans.filter { $0.status.lowercased() == "running" }
+        let active = running.isEmpty ? plans : running
+        guard !active.isEmpty else { return nil }
+
+        let currentMonth = billPeriod(for: now)
+        var months = Set<String>([currentMonth])
+        for plan in active {
+            guard let begin = plan.begin else { continue }
+            let end = min(now, plan.expiresAt ?? now)
+            months.formUnion(billPeriods(from: begin, to: end))
+        }
+        let sortedMonths = months.sorted()
+        // 计划跨度太长时逐月翻账单太贵，只保留本月抵扣，不估算剩余。
+        let canEstimateRemaining = sortedMonths.count <= 6
+
+        var deductionsByPlan: [String: Double] = [:]
+        var deductedThisMonth: Double?
+        var failed = false
+        var hasUnattributedDeduction = false
+
+        for month in sortedMonths {
+            guard let monthResult = await deductionTotals(
+                month: month,
+                credential: credential,
+                session: session,
+                now: now)
+            else {
+                failed = true
+                continue
+            }
+            for (planID, value) in monthResult.byPlan {
+                deductionsByPlan[planID, default: 0] += value
+            }
+            hasUnattributedDeduction = hasUnattributedDeduction || monthResult.hasUnattributed
+            if month == currentMonth {
+                deductedThisMonth = monthResult.all
             }
         }
-        return total > 0 ? total : nil
+
+        let hasAllTotals = active.allSatisfy { $0.total != nil }
+        let total = hasAllTotals
+            ? active.compactMap(\.total).reduce(0, +)
+            : nil
+
+        var remaining: Double?
+        if canEstimateRemaining,
+           !failed,
+           !hasUnattributedDeduction,
+           let total
+        {
+            let consumed = active.reduce(0.0) { partial, plan in
+                partial + (deductionsByPlan[plan.id] ?? 0)
+            }
+            remaining = max(0, total - consumed)
+        }
+
+        guard total != nil || remaining != nil || (deductedThisMonth ?? 0) > 0 else {
+            return nil
+        }
+        return SavingsPlanDetails(
+            total: total,
+            remaining: remaining,
+            deductedThisMonth: deductedThisMonth,
+            expiresAt: active.compactMap(\.expiresAt).min())
+    }
+
+    /// 从 `AI_SavingsPlans_pack_80_1m` 这样的配置编码里解析总额（80）。
+    static func totalFromConfigurationCode(_ code: String) -> Double? {
+        let parts = code.split(separator: "_")
+        guard let index = parts.firstIndex(of: "pack"), parts.count > index + 1 else {
+            return nil
+        }
+        return Double(parts[index + 1])
+    }
+
+    static func parseInstanceDate(_ text: String?) -> Date? {
+        guard let text, !text.isEmpty else { return nil }
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: text) { return date }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: text)
+    }
+
+    /// 北京时间下从 `start` 到 `end`（含两端）覆盖的账期列表，最多 24 个。
+    static func billPeriods(from start: Date, to end: Date) -> [String] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        guard let startMonth = calendar.date(
+                from: calendar.dateComponents([.year, .month], from: start)),
+              let endMonth = calendar.date(
+                from: calendar.dateComponents([.year, .month], from: end))
+        else { return [] }
+
+        var periods: [String] = []
+        var cursor = startMonth
+        while cursor <= endMonth, periods.count < 24 {
+            let parts = calendar.dateComponents([.year, .month], from: cursor)
+            periods.append(String(format: "%04d-%02d", parts.year ?? 1970, parts.month ?? 1))
+            guard let next = calendar.date(byAdding: .month, value: 1, to: cursor) else {
+                break
+            }
+            cursor = next
+        }
+        return periods
+    }
+
+    struct MonthDeductions {
+        var all: Double = 0
+        var byPlan: [String: Double] = [:]
+        /// 有抵扣金额但没带节省计划实例 ID 的行。出现时剩余金额不再可信。
+        var hasUnattributed = false
+    }
+
+    /// 一个月账单明细里的节省计划抵扣合计。失败或超过 3000 行未翻完时返回 nil。
+    static func deductionTotals(
+        month: String,
+        credential: ProviderCredential,
+        session: URLSession,
+        now: Date
+    ) async -> MonthDeductions? {
+        var result = MonthDeductions()
+        var offset = 0
+        var pages = 0
+        while pages < 10 {
+            let body = "{\"BillPeriod\":\"\(month)\",\"GroupPeriod\":2," +
+                "\"GroupTerm\":0,\"Limit\":300,\"Offset\":\(offset)," +
+                "\"NeedRecordNum\":1,\"IgnoreZero\":0}"
+            guard let response = try? await call(
+                credential: credential,
+                action: "ListBillDetail",
+                version: billingVersion,
+                service: "billing",
+                method: "POST",
+                body: body,
+                extraQuery: [],
+                session: session,
+                now: now),
+                response.error == nil,
+                let listResult = response.result
+            else { return nil }
+
+            let rows = listResult["List"] as? [Any] ?? []
+            for row in rows {
+                guard let dict = row as? [String: Any],
+                      let value = JSONSearch.number(
+                        dict["SavingPlanDeductionDiscountAmount"]),
+                      value != 0
+                else { continue }
+                result.all += value
+                if let planID = JSONSearch.string(dict["SavingPlanDeductionSpID"]) {
+                    result.byPlan[planID, default: 0] += value
+                } else {
+                    result.hasUnattributed = true
+                }
+            }
+
+            pages += 1
+            offset += 300
+            let total = Int(JSONSearch.number(listResult["Total"]) ?? -1)
+            if rows.count < 300 { return result }
+            if total >= 0, offset >= total { return result }
+        }
+        return nil
     }
 
     /// 费用中心按北京时间切账期，格式 `yyyy-MM`。
@@ -412,24 +606,39 @@ public enum VolcengineProvider: QuotaProvider {
             parts.month ?? 1)
     }
 
-    /// `ListBillDetail` 是 POST 接口，业务参数放在 JSON 体里。
-    /// 按账期 + 产品汇总，行数等于产品数，不需要翻页。
-    static func savingsRequestBody(period: String) -> String {
-        #"{"BillPeriod":"\#(period)","GroupPeriod":0,"GroupTerm":2,"Limit":300,"NeedRecordNum":0,"IgnoreZero":0}"#
-    }
-
-    /// 把余额、套餐与节省计划抵扣合并成一个快照：
-    /// 余额在前（没有套餐时作为主数字），节省计划抵扣作为附加行。
+    /// 把余额、套餐与节省计划合并成一个快照。
     ///
-    /// 没有套餐时只显示余额；只有套餐、余额接口没权限时也能正常展示窗口。
+    /// 有节省计划时它排在第一块（没有套餐窗口时作为卡片主数字），最后是账户余额。
+    /// 剩余金额能算出来时不再单列本月抵扣：它是「总额 − 剩余」，卡片上再放一遍
+    /// 只是重复数字；只有剩余算不出来时，抵扣行才作为兜底信息保留。
     static func combine(
         balance: BalanceDetails?,
         plan: CodingPlanDetails?,
-        savingsDeduction: Double? = nil,
+        savings: SavingsPlanDetails? = nil,
         now: Date = Date()
     ) -> QuotaSnapshot {
         let hasPlan = !(plan?.windows.isEmpty ?? true)
         var packages: [ResourcePackageInfo] = []
+        var hasSavingsRemaining = false
+        if let savings, let remaining = savings.remaining, let total = savings.total {
+            hasSavingsRemaining = true
+            packages.append(ResourcePackageInfo(
+                remaining: remaining,
+                total: total,
+                unit: "CNY",
+                label: "节省计划剩余",
+                expiresAt: savings.expiresAt))
+        }
+        if !hasSavingsRemaining,
+           let deducted = savings?.deductedThisMonth,
+           deducted > 0
+        {
+            packages.append(ResourcePackageInfo(
+                remaining: deducted,
+                total: nil,
+                unit: "CNY",
+                label: "本月节省计划抵扣"))
+        }
         if let balance {
             packages.append(ResourcePackageInfo(
                 remaining: balance.available,
@@ -437,18 +646,12 @@ public enum VolcengineProvider: QuotaProvider {
                 unit: "CNY",
                 label: "账户可用余额"))
         }
-        if let savingsDeduction, savingsDeduction > 0 {
-            packages.append(ResourcePackageInfo(
-                remaining: savingsDeduction,
-                total: nil,
-                unit: "CNY",
-                label: "本月节省计划抵扣"))
-        }
+        let savingsAvailable = (savings?.remaining ?? 0) > 0
         return QuotaSnapshot(
             planName: hasPlan ? "Coding Plan" : nil,
             // 有套餐时统一写 VALID，避免卡片右上角把正常状态标成橙色。
             status: hasPlan ? "VALID" : nil,
-            isAvailable: balance.map { $0.available > 0 },
+            isAvailable: balance.map { $0.available > 0 || savingsAvailable },
             windows: plan?.windows ?? [],
             resourcePackages: packages,
             updatedAt: now)

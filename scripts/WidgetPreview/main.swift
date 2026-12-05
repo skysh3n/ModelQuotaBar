@@ -24,6 +24,11 @@ struct WidgetPreviewApp: App {
 
 // MARK: - PNG 导出模式
 
+/// 中尺寸小组件的系统内容边距（桌面实测 16pt）。
+/// 预览宿主不会自动套用 WidgetKit 的 content margins，不补的话导出的图会贴边，
+/// 和桌面上的实际小组件对不上。
+private let mediumContentInsets = EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
+
 /// 离屏渲染视图：生成四张 PNG 后自动退出
 struct PngExportView: View {
     @State private var exportComplete = false
@@ -116,14 +121,17 @@ struct PngExportView: View {
             // MARK: 中尺寸单来源矩阵（真实宽度 344 × 三种帧高）
             func singleViews(_ snap: WidgetSnapshot, source: WidgetSource, baseName: String) throws {
                 try render(QuotaWidgetEntryView(entry: QuotaEntry(date: Date(), allSnapshots: [snap], sources: [source], isPlaceholder: false))
+                    .padding(mediumContentInsets)
                     .frame(width: 344, height: 164)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22)),
                     to: "\(baseName)_164.png")
                 try render(QuotaWidgetEntryView(entry: QuotaEntry(date: Date(), allSnapshots: [snap], sources: [source], isPlaceholder: false))
+                    .padding(mediumContentInsets)
                     .frame(width: 344, height: 150)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22)),
                     to: "\(baseName)_150.png")
                 try render(QuotaWidgetEntryView(entry: QuotaEntry(date: Date(), allSnapshots: [snap], sources: [source], isPlaceholder: false))
+                    .padding(mediumContentInsets)
                     .frame(width: 344, height: 140)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22)),
                     to: "\(baseName)_140.png")
@@ -134,28 +142,38 @@ struct PngExportView: View {
             if let deepseek = snapshots.first(where: { $0.id == "deepseek" }) {
                 try singleViews(deepseek, source: .deepseek, baseName: "medium_single_deepseek")
             }
+            if let volcengine = snapshots.first(where: { $0.id == "volcengine" }) {
+                try singleViews(volcengine, source: .volcengine, baseName: "medium_single_volcengine")
+            }
 
             // MARK: 中尺寸双栏矩阵（真实宽度 344 × 三种帧高，仅用户启用的组合）
             func dualViewsReal(_ entry: QuotaEntry, baseName: String) throws {
-                try render(QuotaWidgetEntryView(entry: entry).frame(width: 344, height: 164)
+                try render(QuotaWidgetEntryView(entry: entry).padding(mediumContentInsets)
+                    .frame(width: 344, height: 164)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22)),
                     to: "\(baseName)_164.png")
-                try render(QuotaWidgetEntryView(entry: entry).frame(width: 344, height: 150)
+                try render(QuotaWidgetEntryView(entry: entry).padding(mediumContentInsets)
+                    .frame(width: 344, height: 150)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22)),
                     to: "\(baseName)_150.png")
-                try render(QuotaWidgetEntryView(entry: entry).frame(width: 344, height: 140)
+                try render(QuotaWidgetEntryView(entry: entry).padding(mediumContentInsets)
+                    .frame(width: 344, height: 140)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22)),
                     to: "\(baseName)_140.png")
             }
             let qoder = snapshots.first(where: { $0.id == "qoder" })
             let cursor = snapshots.first(where: { $0.id == "cursor" })
             let deepseek = snapshots.first(where: { $0.id == "deepseek" })
+            let volcengine = snapshots.first(where: { $0.id == "volcengine" })
 
             if let qoder, let cursor {
                 try dualViewsReal(dualEntry(qoder, cursor, sources: [.qoder, .cursor]), baseName: "medium_dual_qoder_cursor")
             }
             if let qoder, let deepseek {
                 try dualViewsReal(dualEntry(qoder, deepseek, sources: [.qoder, .deepseek]), baseName: "medium_dual_qoder_deepseek")
+            }
+            if let deepseek, let volcengine {
+                try dualViewsReal(dualEntry(deepseek, volcengine, sources: [.deepseek, .volcengine]), baseName: "medium_dual_deepseek_volcengine")
             }
             
             // MARK: 全量预览图
@@ -224,6 +242,7 @@ struct WidgetPreviewContentView: View {
                 allSnapshots: Array(snapshots.prefix(2)),
                 sources: [.qwen, .deepseek],
                 isPlaceholder: true))
+                .padding(mediumContentInsets)
                 .frame(width: 360, height: 170)
                 .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22))
         }
