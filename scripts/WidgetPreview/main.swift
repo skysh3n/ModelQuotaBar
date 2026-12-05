@@ -135,6 +135,26 @@ struct PngExportView: View {
                 try render(card, to: "readme_small_\(snap.id).png")
             }
 
+            // README 展示图：双来源组合，覆盖所有来源。
+            let readmeByID = Dictionary(
+                uniqueKeysWithValues: makeReadmeSnapshots().map { ($0.id, $0) })
+            let readmeCombos: [(String, [WidgetSnapshot])] = [
+                ("qoder-cursor", [readmeByID["qoder"]!, readmeByID["cursor"]!]),
+                ("qwen-deepseek", [readmeByID["qwen-token-plan"]!, readmeByID["deepseek"]!]),
+                ("volcengine-cursor", [readmeByID["volcengine"]!, readmeByID["cursor"]!]),
+            ]
+            for (name, pair) in readmeCombos {
+                let card = ZStack(alignment: .topTrailing) {
+                    MediumWidgetView(snapshots: pair)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    WidgetRefreshButton()
+                }
+                .padding(mediumContentInsets)
+                .frame(width: 344, height: 164)
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 22))
+                try render(card, to: "readme_dual_\(name).png")
+            }
+
             // MARK: 中尺寸单来源矩阵（真实宽度 344 × 三种帧高）
             func singleViews(_ snap: WidgetSnapshot, source: WidgetSource, baseName: String) throws {
                 try render(QuotaWidgetEntryView(entry: QuotaEntry(date: Date(), allSnapshots: [snap], sources: [source], isPlaceholder: false))

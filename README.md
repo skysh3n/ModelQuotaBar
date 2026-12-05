@@ -20,10 +20,6 @@ macOS 桌面小组件与应用：一眼看到大模型套餐还剩多少。支�
 ## 界面预览
 
 <p align="center">
-  <img src="docs/images/widget-medium.png" width="360" alt="桌面小组件：Qoder CN 与 Cursor">
-</p>
-
-<p align="center">
   <img src="docs/images/app-card.png" width="420" alt="主应用额度概览">
 </p>
 
@@ -44,6 +40,17 @@ macOS 桌面小组件与应用：一眼看到大模型套餐还剩多少。支�
     </tr>
   </table>
 </div>
+
+### 双来源组合
+
+<p align="center">
+  <img src="docs/images/widget-dual-qoder-cursor.png" width="344" alt="Qoder CN 与 Cursor 双来源桌面小组件">
+  <img src="docs/images/widget-dual-qwen-deepseek.png" width="344" alt="通义千问与 DeepSeek 双来源桌面小组件">
+</p>
+
+<p align="center">
+  <img src="docs/images/widget-dual-volcengine-cursor.png" width="344" alt="火山引擎与 Cursor 双来源桌面小组件">
+</p>
 
 ## 使用前须知
 

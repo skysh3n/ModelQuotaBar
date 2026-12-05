@@ -935,7 +935,9 @@ private struct SourceColumn: View {
     /// 「剩 X / 共 Y」明细行始终显示，只通过 minimumScaleFactor 缩小字号。
     private func usageColumnCore(showPeriodTitle: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
+            // 拉丁标题与中文邻栏并排时同样下移 2pt，保证百分比栏也对齐。
             WidgetSourceHeader(snapshot: snapshot)
+                .padding(.top, titleTopNudge)
 
             if let ratio = snapshot.primaryRemainingRatio {
                 Text(widgetPercent(ratio))
