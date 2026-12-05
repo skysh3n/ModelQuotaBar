@@ -7,6 +7,7 @@ public enum ProviderRegistry {
     public static let all: [ProviderDescriptor] = [
         QwenTokenPlanProvider.descriptor,
         DeepSeekProvider.descriptor,
+        VolcengineProvider.descriptor,
         CursorProvider.descriptor,
         QoderProvider.descriptor,
     ]

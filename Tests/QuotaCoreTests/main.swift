@@ -11,6 +11,8 @@ exit(TestRunner.run([
     SharedStoreTests.suite,
     AppSettingsTests.suite,
     DeepSeekTests.suite,
+    VolcengineTests.suite,
+    VolcengineNetworkTests.suite,
     CursorTests.suite,
     QoderTests.suite,
     WidgetSourceTests.suite,

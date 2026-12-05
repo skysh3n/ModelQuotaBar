@@ -278,17 +278,19 @@ enum WidgetSourceTests {
             WidgetSource.openedSources(
                 showQwen: false,
                 showDeepSeek: true,
+                showVolcengine: false,
                 showCursor: false,
                 showQoder: true),
             [.deepseek, .qoder])
-        // 四个都开时仍按原顺序交给后面截到两个，这里不丢后两个。
+        // 五个都开时仍按原顺序交给后面截到两个，这里不丢后面的来源。
         try Expect.equal(
             WidgetSource.openedSources(
                 showQwen: true,
                 showDeepSeek: true,
+                showVolcengine: true,
                 showCursor: true,
                 showQoder: true),
-            [.qwen, .deepseek, .cursor, .qoder])
+            [.qwen, .deepseek, .volcengine, .cursor, .qoder])
     }
 
     static func testSelectableSourcesOmitsDisabled() throws {

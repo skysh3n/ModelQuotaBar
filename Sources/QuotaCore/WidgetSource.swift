@@ -46,6 +46,7 @@ enum WidgetReloader {
 enum WidgetSource: String, CaseIterable {
     case qwen = "qwen-token-plan"
     case deepseek = "deepseek"
+    case volcengine = "volcengine"
     case cursor = "cursor"
     case qoder = "qoder"
 
@@ -56,6 +57,7 @@ enum WidgetSource: String, CaseIterable {
         switch self {
         case .qwen: "通义千问"
         case .deepseek: "DeepSeek"
+        case .volcengine: "火山引擎"
         case .cursor: "Cursor"
         case .qoder: "Qoder CN"
         }
@@ -156,12 +158,14 @@ enum WidgetSource: String, CaseIterable {
     static func openedSources(
         showQwen: Bool,
         showDeepSeek: Bool,
+        showVolcengine: Bool,
         showCursor: Bool,
         showQoder: Bool
     ) -> [WidgetSource] {
         let flags: [(WidgetSource, Bool)] = [
             (.qwen, showQwen),
             (.deepseek, showDeepSeek),
+            (.volcengine, showVolcengine),
             (.cursor, showCursor),
             (.qoder, showQoder),
         ]
@@ -330,6 +334,9 @@ struct SelectSourcesIntent: WidgetConfigurationIntent {
     @Parameter(title: "DeepSeek", default: true)
     var showDeepSeek: Bool
 
+    @Parameter(title: "火山引擎", default: true)
+    var showVolcengine: Bool
+
     @Parameter(title: "Cursor", default: true)
     var showCursor: Bool
 
@@ -341,6 +348,7 @@ struct SelectSourcesIntent: WidgetConfigurationIntent {
         WidgetSource.openedSources(
             showQwen: showQwen,
             showDeepSeek: showDeepSeek,
+            showVolcengine: showVolcengine,
             showCursor: showCursor,
             showQoder: showQoder)
     }

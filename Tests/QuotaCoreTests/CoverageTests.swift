@@ -1107,8 +1107,8 @@ enum ProviderModelTests {
     static func testRegistry() throws {
         try Expect.equal(
             ProviderRegistry.all.map(\.id.rawValue),
-            ["qwen-token-plan", "deepseek", "cursor", "qoder"])
-        try Expect.equal(Set(ProviderRegistry.all.map(\.id)).count, 4)
+            ["qwen-token-plan", "deepseek", "volcengine", "cursor", "qoder"])
+        try Expect.equal(Set(ProviderRegistry.all.map(\.id)).count, 5)
         try Expect.equal(
             ProviderRegistry.descriptor(for: ProviderID("cursor"))?.metadata.vendor,
             "Cursor")

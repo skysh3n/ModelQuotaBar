@@ -5,7 +5,7 @@ alwaysApply: true
 
 # 项目概览
 
-macOS 应用 + 桌面小组件，查询大模型额度（通义千问 Token Plan、DeepSeek 余额、Cursor 订阅用量）。
+macOS 应用 + 桌面小组件，查询大模型额度（通义千问 Token Plan、DeepSeek 余额、火山引擎余额与方舟 Coding Plan、Cursor 订阅用量）。
 
 - `Sources/QuotaCore/`：核心逻辑，主应用与小组件扩展**都直接编译这份源码**（不是 Swift Package 依赖）。不要在这里 import WidgetKit / SwiftUI 之类的 UI 框架（`WidgetSource.swift` 例外）。
 - `App/`：主应用（SwiftUI，无沙盒）。`Widget/`：小组件扩展（有沙盒）。
