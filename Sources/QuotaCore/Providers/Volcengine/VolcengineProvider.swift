@@ -92,7 +92,9 @@ public enum VolcengineProvider: QuotaProvider {
                 session: session,
                 now: now)
         }
-        // 节省计划信息来自订阅实例 + 账单抵扣，失败不影响余额与套餐。
+        // 节省计划信息来自订阅实例 + 账单抵扣。查不到时分两种情况：
+        // 账号本来就拿不到这项数据（没权限）就照常只显示其它数据；
+        // 这一轮没查成（超时、小组件扩展被挂起）则标记为部分数据，合并时保留上次的数字。
         async let savingsSummary = fetchSavingsSummary(
             credential: credential,
             session: session,
@@ -142,10 +144,15 @@ public enum VolcengineProvider: QuotaProvider {
             throw balanceError ?? planError ?? QuotaError.decoding("没有拿到余额或套餐额度")
         }
 
+        // 余额这一轮没查成（而不是没权限）时，也标记部分数据，
+        // 合并时保留上一次的「账户可用余额」行。
+        let balanceMissingTransiently =
+            balance == nil && (balanceError.map(isTransient) ?? false)
         return combine(
             balance: balance,
             plan: plan,
-            savings: savings,
+            savings: savings.details,
+            isPartial: savings.incomplete || balanceMissingTransiently,
             now: now)
     }
 
@@ -379,6 +386,29 @@ public enum VolcengineProvider: QuotaProvider {
         let expiresAt: Date?
     }
 
+    /// 节省计划的获取结果。
+    ///
+    /// `incomplete` 表示这一轮没查全（超时、连接中断等）：这类快照不能整份覆盖缓存，
+    /// 否则上次的「节省计划剩余」会被本轮的账户余额顶掉，界面上只剩一个 ¥0.00。
+    struct SavingsFetchOutcome: Equatable {
+        var details: SavingsPlanDetails?
+        var incomplete: Bool
+    }
+
+    /// 这一轮没查成、下次可能成功（超时、连接中断、5xx）才值得保留上次的数字。
+    /// 权限、参数、响应结构这类问题说明账号本来就拿不到这项数据，照常降级即可。
+    static func isTransient(_ error: QuotaError) -> Bool {
+        switch error {
+        case .missingCredential, .invalidCredential, .sessionExpired, .decoding:
+            return false
+        case let .network(message):
+            // call() 对没有错误信封的 HTTP 4xx 会抛「HTTP 404」这类文案。
+            return !message.hasPrefix("HTTP 4")
+        case .api:
+            return true
+        }
+    }
+
     /// 查询订阅里的节省计划实例，并按账单抵扣估算剩余金额。
     ///
     /// 费用中心没有「查节省计划剩余额度」的公开接口：
@@ -388,24 +418,38 @@ public enum VolcengineProvider: QuotaProvider {
     ///   所以必须按账期逐页累加 `SavingPlanDeductionDiscountAmount`。
     ///
     /// 剩余 = 总额 − 生效期内账单累计抵扣。账单是 T+1 的，结果会比控制台略滞后。
-    /// 任何一个环节失败都退回「只有本月抵扣」，不硬编剩余数字。
+    /// 某一个环节这次没查成时退回能拿到的部分，并把 `incomplete` 标出来，
+    /// 由调用方决定不要用这份残缺数据覆盖上次的成功结果。
     static func fetchSavingsSummary(
         credential: ProviderCredential,
         session: URLSession,
         now: Date
-    ) async -> SavingsPlanDetails? {
-        guard let instanceResponse = try? await call(
-            credential: credential,
-            action: "ListAvailableInstances",
-            version: billingVersion,
-            service: "billing",
-            method: "POST",
-            body: #"{"MaxResults":100}"#,
-            extraQuery: [],
-            session: session,
-            now: now),
-            let instanceResult = instanceResponse.result
-        else { return nil }
+    ) async -> SavingsFetchOutcome {
+        let instanceResponse: APIResponse
+        do {
+            instanceResponse = try await call(
+                credential: credential,
+                action: "ListAvailableInstances",
+                version: billingVersion,
+                service: "billing",
+                method: "POST",
+                body: #"{"MaxResults":100}"#,
+                extraQuery: [],
+                session: session,
+                now: now)
+        } catch {
+            let quotaError = error as? QuotaError ?? .network(error.localizedDescription)
+            return SavingsFetchOutcome(details: nil, incomplete: isTransient(quotaError))
+        }
+        if let apiError = instanceResponse.error {
+            // 没有账单权限是常态，不算「没查成」。
+            return SavingsFetchOutcome(
+                details: nil,
+                incomplete: isTransient(quotaError(for: apiError)))
+        }
+        guard let instanceResult = instanceResponse.result else {
+            return SavingsFetchOutcome(details: nil, incomplete: true)
+        }
 
         struct Plan {
             let id: String
@@ -432,7 +476,9 @@ public enum VolcengineProvider: QuotaProvider {
         }
         let running = plans.filter { $0.status.lowercased() == "running" }
         let active = running.isEmpty ? plans : running
-        guard !active.isEmpty else { return nil }
+        guard !active.isEmpty else {
+            return SavingsFetchOutcome(details: nil, incomplete: false)
+        }
 
         let currentMonth = billPeriod(for: now)
         var months = Set<String>([currentMonth])
@@ -448,16 +494,22 @@ public enum VolcengineProvider: QuotaProvider {
         var deductionsByPlan: [String: Double] = [:]
         var deductedThisMonth: Double?
         var failed = false
+        var transientFailure = false
         var hasUnattributedDeduction = false
 
         for month in sortedMonths {
-            guard let monthResult = await deductionTotals(
+            let monthResult: MonthDeductions
+            switch await deductionTotals(
                 month: month,
                 credential: credential,
                 session: session,
                 now: now)
-            else {
+            {
+            case let .success(result):
+                monthResult = result
+            case let .failure(error):
                 failed = true
+                transientFailure = transientFailure || isTransient(error)
                 continue
             }
             for (planID, value) in monthResult.byPlan {
@@ -486,14 +538,17 @@ public enum VolcengineProvider: QuotaProvider {
             remaining = max(0, total - consumed)
         }
 
+        let incomplete = transientFailure && remaining == nil
         guard total != nil || remaining != nil || (deductedThisMonth ?? 0) > 0 else {
-            return nil
+            return SavingsFetchOutcome(details: nil, incomplete: incomplete)
         }
-        return SavingsPlanDetails(
-            total: total,
-            remaining: remaining,
-            deductedThisMonth: deductedThisMonth,
-            expiresAt: active.compactMap(\.expiresAt).min())
+        return SavingsFetchOutcome(
+            details: SavingsPlanDetails(
+                total: total,
+                remaining: remaining,
+                deductedThisMonth: deductedThisMonth,
+                expiresAt: active.compactMap(\.expiresAt).min()),
+            incomplete: incomplete)
     }
 
     /// 从 `AI_SavingsPlans_pack_80_1m` 这样的配置编码里解析总额（80）。
@@ -543,13 +598,14 @@ public enum VolcengineProvider: QuotaProvider {
         var hasUnattributed = false
     }
 
-    /// 一个月账单明细里的节省计划抵扣合计。失败或超过 3000 行未翻完时返回 nil。
+    /// 一个月账单明细里的节省计划抵扣合计。
+    /// 失败或超过 3000 行未翻完时返回失败，并带上原因，供调用方区分「没权限」和「这次没查成」。
     static func deductionTotals(
         month: String,
         credential: ProviderCredential,
         session: URLSession,
         now: Date
-    ) async -> MonthDeductions? {
+    ) async -> Result<MonthDeductions, QuotaError> {
         var result = MonthDeductions()
         var offset = 0
         var pages = 0
@@ -557,19 +613,27 @@ public enum VolcengineProvider: QuotaProvider {
             let body = "{\"BillPeriod\":\"\(month)\",\"GroupPeriod\":2," +
                 "\"GroupTerm\":0,\"Limit\":300,\"Offset\":\(offset)," +
                 "\"NeedRecordNum\":1,\"IgnoreZero\":0}"
-            guard let response = try? await call(
-                credential: credential,
-                action: "ListBillDetail",
-                version: billingVersion,
-                service: "billing",
-                method: "POST",
-                body: body,
-                extraQuery: [],
-                session: session,
-                now: now),
-                response.error == nil,
-                let listResult = response.result
-            else { return nil }
+            let response: APIResponse
+            do {
+                response = try await call(
+                    credential: credential,
+                    action: "ListBillDetail",
+                    version: billingVersion,
+                    service: "billing",
+                    method: "POST",
+                    body: body,
+                    extraQuery: [],
+                    session: session,
+                    now: now)
+            } catch {
+                return .failure(error as? QuotaError ?? .network(error.localizedDescription))
+            }
+            if let apiError = response.error {
+                return .failure(quotaError(for: apiError))
+            }
+            guard let listResult = response.result else {
+                return .failure(.decoding("账单明细响应里没有 Result"))
+            }
 
             let rows = listResult["List"] as? [Any] ?? []
             for row in rows {
@@ -589,10 +653,10 @@ public enum VolcengineProvider: QuotaProvider {
             pages += 1
             offset += 300
             let total = Int(JSONSearch.number(listResult["Total"]) ?? -1)
-            if rows.count < 300 { return result }
-            if total >= 0, offset >= total { return result }
+            if rows.count < 300 { return .success(result) }
+            if total >= 0, offset >= total { return .success(result) }
         }
-        return nil
+        return .failure(.network("账单明细超过 3000 行未翻完"))
     }
 
     /// 费用中心按北京时间切账期，格式 `yyyy-MM`。
@@ -615,6 +679,7 @@ public enum VolcengineProvider: QuotaProvider {
         balance: BalanceDetails?,
         plan: CodingPlanDetails?,
         savings: SavingsPlanDetails? = nil,
+        isPartial: Bool = false,
         now: Date = Date()
     ) -> QuotaSnapshot {
         let hasPlan = !(plan?.windows.isEmpty ?? true)
@@ -654,7 +719,8 @@ public enum VolcengineProvider: QuotaProvider {
             isAvailable: balance.map { $0.available > 0 || savingsAvailable },
             windows: plan?.windows ?? [],
             resourcePackages: packages,
-            updatedAt: now)
+            updatedAt: now,
+            isPartial: isPartial)
     }
 
     // MARK: - 并发兜底

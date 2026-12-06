@@ -140,7 +140,8 @@ public final class QuotaStore {
             updated.isLoading = false
             updated.error = error
             if let snapshot {
-                updated.snapshot = snapshot
+                // 部分失败的抓取只更新它取到的部分，别把上次的节省计划行洗掉。
+                updated.snapshot = snapshot.mergingPartialPackages(from: result.snapshot)
                 updated.lastSuccessAt = snapshot.updatedAt
             }
             return updated

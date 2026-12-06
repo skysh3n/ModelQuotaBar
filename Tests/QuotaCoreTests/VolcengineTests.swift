@@ -234,7 +234,9 @@ enum VolcengineTests {
 enum VolcengineNetworkTests {
     static let suite = TestSuite("火山引擎 · 网络请求", [
         ("并发查余额与套餐并合并", testSuccessCombines),
-        ("按实例与账单算出节省计划总额和剩余", testSavingsPlanTotalAndRemaining),
+        ("节省计划剩余按实例与账单算出", testSavingsPlanTotalAndRemaining),
+        ("账单明细超时时标记部分数据", testSavingsDetailTimeoutMarksPartial),
+        ("账单明细无权限时不标记部分数据", testSavingsDetailDeniedNotPartial),
         ("抵扣行缺少实例 ID 时只显示本月抵扣", testSavingsRemainingUnavailable),
         ("没有节省计划时不显示附加行", testNoSavingsRow),
         ("账单无权限时不影响其它数据", testSavingsDeniedIgnored),
@@ -306,6 +308,64 @@ enum VolcengineNetworkTests {
         try Expect.equal(try Expect.notNil(plan.total), 80, accuracy: 1e-9)
         try Expect.equal(plan.unit, "CNY")
         _ = try Expect.notNil(plan.expiresAt)
+        // 完整查到时不能标成部分数据，否则合并会一直保留旧数字。
+        try Expect.isTrue(!snapshot.isPartial)
+    }
+
+    /// 账单明细超时（网络/5xx）时这一轮只剩账户余额，必须标记 isPartial，
+    /// 合并时才能用缓存里上次算出的「节省计划剩余」顶上，而不是显示 ¥0.00。
+    static func testSavingsDetailTimeoutMarksPartial() throws {
+        defer { MockURLProtocol.handler = nil }
+        MockURLProtocol.handler = { request in
+            switch action(of: request) {
+            case "QueryBalanceAcct":
+                return response(200, balanceJSON, request)
+            case "GetCodingPlanUsage":
+                return response(200, planEnvelopeJSON, request)
+            case "ListAvailableInstances":
+                return response(200, savingsInstanceJSON, request)
+            default:
+                return response(503, "{}", request)
+            }
+        }
+
+        let snapshot = try runAsync {
+            try await VolcengineProvider.fetchSnapshot(
+                credential: testCredential,
+                session: mockSession(),
+                now: fixedDate)
+        }
+        try Expect.isTrue(snapshot.isPartial)
+        try Expect.equal(snapshot.resourcePackages.map(\.label), ["账户可用余额"])
+    }
+
+    /// 账单明细没有权限是账号本身的状态，不是这一轮没查成：
+    /// 标成部分数据会让已经拿不到的行永远留在界面上。
+    static func testSavingsDetailDeniedNotPartial() throws {
+        defer { MockURLProtocol.handler = nil }
+        MockURLProtocol.handler = { request in
+            switch action(of: request) {
+            case "QueryBalanceAcct":
+                return response(200, balanceJSON, request)
+            case "GetCodingPlanUsage":
+                return response(200, planEnvelopeJSON, request)
+            case "ListAvailableInstances":
+                return response(200, savingsInstanceJSON, request)
+            default:
+                return response(403, """
+                {"ResponseMetadata":{"Error":{"Code":"AccessDenied","Message":"no bill detail permission"}}}
+                """, request)
+            }
+        }
+
+        let snapshot = try runAsync {
+            try await VolcengineProvider.fetchSnapshot(
+                credential: testCredential,
+                session: mockSession(),
+                now: fixedDate)
+        }
+        try Expect.isTrue(!snapshot.isPartial)
+        try Expect.equal(snapshot.resourcePackages.map(\.label), ["账户可用余额"])
     }
 
     static func testSavingsRemainingUnavailable() throws {
