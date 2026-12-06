@@ -13,6 +13,8 @@ public final class AppSettings {
     }
 
     private let defaults: UserDefaults
+    /// 测试构造的实例不落盘：不能让用例改写真实的启用列表。
+    private let persistsChanges: Bool
 
     private enum Key {
         static let enabledProviders = "enabledProviderIDs"
@@ -20,6 +22,7 @@ public final class AppSettings {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.persistsChanges = true
 
         let stored = defaults.stringArray(forKey: Key.enabledProviders)
         let shared = SharedStore.loadEnabledProviderIDs()
@@ -34,6 +37,16 @@ public final class AppSettings {
             credentialed: credentialed)
         // 初始化赋值不会触发 didSet，这里显式落盘一次，把共享列表补齐。
         persist()
+    }
+
+    /// 测试专用：直接给定启用列表，不读也不写本机的 UserDefaults / 共享目录。
+    ///
+    /// 生产初始化会把本机已有凭据的来源自动并进来；CI 上没有凭据，依赖它的用例
+    /// 就会随机器状态飘。需要固定启用列表的用例走这里。
+    init(enabledProviderIDs: [ProviderID]) {
+        self.defaults = .standard
+        self.persistsChanges = false
+        self.enabledProviderIDs = enabledProviderIDs
     }
 
     /// 合并「共享目录里的启用列表」「UserDefaults 里的启用列表」「已有凭据的来源」。
@@ -86,6 +99,7 @@ public final class AppSettings {
     }
 
     private func persist() {
+        guard persistsChanges else { return }
         defaults.set(enabledProviderIDs.map(\.rawValue), forKey: Key.enabledProviders)
         // 不强制刷到磁盘的话，cfprefsd 可能一直留着旧的启用列表，下次启动又把已关闭的来源写回去。
         defaults.synchronize()

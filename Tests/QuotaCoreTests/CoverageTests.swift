@@ -397,8 +397,9 @@ enum CredentialLoadFailureTests {
         let initialDisk = [snapshot("deepseek", ratio: 0.5)]
         SharedStore.save(initialDisk, to: storeFile)
 
-        // 创建 QuotaStore（results 初始为空）
-        let settings = AppSettings()
+        // 固定启用列表：默认构造会按本机凭据决定启用哪些来源，CI 上没有凭据，
+        // 这个用例就会因为 deepseek 没被启用而写出一份空快照。
+        let settings = AppSettings(enabledProviderIDs: [ProviderID("deepseek")])
         let store = QuotaStore(settings: settings)
 
         // 调用 publishToWidget
@@ -434,7 +435,7 @@ enum CredentialLoadFailureTests {
         SharedStore.save(initialDisk, to: storeFile)
 
         // 创建 QuotaStore
-        let settings = AppSettings()
+        let settings = AppSettings(enabledProviderIDs: [ProviderID("deepseek")])
         let store = QuotaStore(settings: settings)
 
         // 调用 publishToWidget
@@ -468,7 +469,7 @@ enum CredentialLoadFailureTests {
         SharedStore.save(initialDisk, to: storeFile)
 
         // 创建 QuotaStore
-        let settings = AppSettings()
+        let settings = AppSettings(enabledProviderIDs: [ProviderID("deepseek")])
         let store = QuotaStore(settings: settings)
 
         // 调用 publishToWidget
