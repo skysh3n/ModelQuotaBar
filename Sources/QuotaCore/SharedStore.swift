@@ -166,6 +166,9 @@ public enum SharedStore {
     }
 
     /// 成功的用新值盖上去，失败的保留缓存。顺序跟 ProviderRegistry 一致。
+    ///
+    /// 新数据若标记为 `isPartial`（这一轮有子项没查成），只替换它取到的资源包，
+    /// 缓存里这次没取到的行（如节省计划剩余）保留，避免界面上只剩账户余额。
     public static func mergeSnapshots(cached: [WidgetSnapshot], fresh: [WidgetSnapshot]) -> [WidgetSnapshot] {
         guard !fresh.isEmpty else { return cached }
         // 不用 Dictionary(uniqueKeysWithValues:)：损坏/手改过的缓存里若有重复 id，
@@ -175,7 +178,18 @@ public enum SharedStore {
             byID[snapshot.id] = snapshot
         }
         for snapshot in fresh {
-            byID[snapshot.id] = snapshot
+            if snapshot.isPartial,
+               let previous = byID[snapshot.id]
+            {
+                var merged = snapshot
+                merged.resourcePackages = ResourcePackageMerge.merge(
+                    fresh: snapshot.resourcePackages,
+                    cached: previous.resourcePackages,
+                    label: { $0.label })
+                byID[snapshot.id] = merged
+            } else {
+                byID[snapshot.id] = snapshot
+            }
         }
         let order = ProviderRegistry.all.map(\.id.rawValue)
         let ordered = order.compactMap { byID[$0] }
@@ -237,6 +251,9 @@ public struct WidgetSnapshot: Sendable, Identifiable, Hashable {
     /// 套餐剩余天数。
     public var remainingDays: Int?
     public var updatedAt: Date
+    /// 本轮只抓到了部分数据（例如节省计划的账单明细没查完）。
+    /// 合并时保留缓存里这次没取到的资源包，避免把旧数字洗成 ¥0.00。
+    public var isPartial: Bool
 
     /// 登录过期或凭据失效时的错误提示文案。
     ///
@@ -259,7 +276,8 @@ public struct WidgetSnapshot: Sendable, Identifiable, Hashable {
         resourcePackages: [WidgetResourcePackage] = [],
         secondaryWindows: [WidgetWindow],
         remainingDays: Int?,
-        updatedAt: Date
+        updatedAt: Date,
+        isPartial: Bool = false
     ) {
         self.id = id
         self.vendor = vendor
@@ -287,6 +305,7 @@ public struct WidgetSnapshot: Sendable, Identifiable, Hashable {
         self.secondaryWindows = secondaryWindows
         self.remainingDays = remainingDays
         self.updatedAt = updatedAt
+        self.isPartial = isPartial
         self.errorMessage = nil
     }
 
@@ -316,6 +335,7 @@ public struct WidgetSnapshot: Sendable, Identifiable, Hashable {
         self.secondaryWindows = []
         self.remainingDays = nil
         self.updatedAt = updatedAt
+        self.isPartial = false
         self.errorMessage = errorMessage
     }
 
@@ -353,6 +373,7 @@ public struct WidgetSnapshot: Sendable, Identifiable, Hashable {
             && resourcePackages == other.resourcePackages
             && secondaryWindows == other.secondaryWindows
             && remainingDays == other.remainingDays
+            && isPartial == other.isPartial
             && errorMessage == other.errorMessage
     }
 }
@@ -389,6 +410,7 @@ extension WidgetSnapshot: Codable {
         case balanceRemaining, balanceUnit
         case resourcePackages
         case secondaryWindows, remainingDays, updatedAt
+        case isPartial
         case errorMessage
     }
 
@@ -408,6 +430,7 @@ extension WidgetSnapshot: Codable {
         secondaryWindows = try container.decodeIfPresent([WidgetWindow].self, forKey: .secondaryWindows) ?? []
         remainingDays = try container.decodeIfPresent(Int.self, forKey: .remainingDays)
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        isPartial = try container.decodeIfPresent(Bool.self, forKey: .isPartial) ?? false
         errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
 
         // 新格式直接带 resourcePackages；旧格式只有 balanceRemaining/balanceUnit，需要重建单块。
@@ -444,6 +467,7 @@ extension WidgetSnapshot: Codable {
         try container.encode(secondaryWindows, forKey: .secondaryWindows)
         try container.encodeIfPresent(remainingDays, forKey: .remainingDays)
         try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(isPartial, forKey: .isPartial)
         try container.encodeIfPresent(errorMessage, forKey: .errorMessage)
     }
 }
@@ -549,7 +573,8 @@ public extension QuotaSnapshot {
                         resetsAt: $0.resetsAt)
                 },
             remainingDays: remainingDays,
-            updatedAt: updatedAt)
+            updatedAt: updatedAt,
+            isPartial: isPartial)
     }
 }
 

@@ -8,6 +8,8 @@ enum SharedStoreTests {
         ("两个进程必须解析到同一路径", testBothProcessesAgreeOnSamePath),
         ("拿不到 appSupport 时也能解析", testFallsBackWhenAppSupportMissing),
         ("部分刷新只覆盖抓到的来源", testMergeKeepsUnfetchedSources),
+        ("部分快照合并时保留缓存里的资源包", testMergePartialKeepsCachedPackages),
+        ("部分 QuotaSnapshot 合并时保留旧资源包", testPartialQuotaSnapshotMergesPackages),
         ("重复 id 的缓存不会崩溃", testMergeHandlesDuplicateIDs),
         ("内容比较忽略更新时间", testSnapshotContentComparison),
         ("启用列表可读写", testEnabledListRoundTrip),
@@ -107,6 +109,91 @@ enum SharedStoreTests {
         try Expect.equal(
             try Expect.notNil(try Expect.notNil(merged.last).primaryRemainingRatio),
             0.9, accuracy: 1e-9)
+    }
+
+    /// 小组件解锁后补抓数据时，节省计划的账单明细可能还没回来：
+    /// 这一轮只剩账户余额，不能把缓存里上次的「节省计划剩余」洗掉。
+    static func testMergePartialKeepsCachedPackages() throws {
+        let cached = [
+            WidgetSnapshot(
+                id: "volcengine", vendor: "火山引擎", planName: nil,
+                primaryTitle: nil, primaryRemainingRatio: nil, primaryResetsAt: nil,
+                resourcePackages: [
+                    WidgetResourcePackage(
+                        label: "节省计划剩余", remaining: 51.39, total: 80,
+                        unit: "CNY", expiresAt: nil),
+                    WidgetResourcePackage(
+                        label: "账户可用余额", remaining: 0, total: nil,
+                        unit: "CNY", expiresAt: nil),
+                ],
+                secondaryWindows: [], remainingDays: nil,
+                updatedAt: Date(timeIntervalSince1970: 1)),
+        ]
+        let partial = [
+            WidgetSnapshot(
+                id: "volcengine", vendor: "火山引擎", planName: nil,
+                primaryTitle: nil, primaryRemainingRatio: nil, primaryResetsAt: nil,
+                resourcePackages: [
+                    WidgetResourcePackage(
+                        label: "账户可用余额", remaining: 0, total: nil,
+                        unit: "CNY", expiresAt: nil),
+                ],
+                secondaryWindows: [], remainingDays: nil,
+                updatedAt: Date(timeIntervalSince1970: 2),
+                isPartial: true),
+        ]
+
+        let merged = SharedStore.mergeSnapshots(cached: cached, fresh: partial)
+        let snapshot = try Expect.notNil(merged.first)
+        try Expect.equal(
+            snapshot.resourcePackages.map(\.label),
+            ["节省计划剩余", "账户可用余额"])
+        try Expect.equal(
+            try Expect.notNil(snapshot.resourcePackages.first?.total), 80, accuracy: 1e-9)
+        // 其余字段（含更新时间）仍用这一轮的新值。
+        try Expect.equal(snapshot.updatedAt, Date(timeIntervalSince1970: 2))
+
+        // 完整结果照常整体替换：已经结束的节省计划不能被一直保留。
+        var complete = partial
+        complete[0].isPartial = false
+        let replaced = SharedStore.mergeSnapshots(cached: cached, fresh: complete)
+        try Expect.equal(
+            try Expect.notNil(replaced.first).resourcePackages.map(\.label),
+            ["账户可用余额"])
+    }
+
+    /// 主界面自己的快照缓存也走同一套「部分数据不洗掉旧资源包」的规则。
+    static func testPartialQuotaSnapshotMergesPackages() throws {
+        let previous = QuotaSnapshot(
+            planName: nil,
+            windows: [],
+            resourcePackages: [
+                ResourcePackageInfo(
+                    remaining: 51.39, total: 80, unit: "CNY", label: "节省计划剩余"),
+                ResourcePackageInfo(remaining: 0, unit: "CNY", label: "账户可用余额"),
+            ],
+            updatedAt: Date(timeIntervalSince1970: 1))
+        var partial = QuotaSnapshot(
+            planName: nil,
+            windows: [],
+            resourcePackages: [
+                ResourcePackageInfo(remaining: 0, unit: "CNY", label: "账户可用余额"),
+            ],
+            updatedAt: Date(timeIntervalSince1970: 2),
+            isPartial: true)
+
+        try Expect.equal(
+            partial.mergingPartialPackages(from: previous).resourcePackages.map(\.label),
+            ["节省计划剩余", "账户可用余额"])
+        // 没有上一份数据时只能原样返回。
+        try Expect.equal(
+            partial.mergingPartialPackages(from: nil).resourcePackages.map(\.label),
+            ["账户可用余额"])
+
+        partial.isPartial = false
+        try Expect.equal(
+            partial.mergingPartialPackages(from: previous).resourcePackages.map(\.label),
+            ["账户可用余额"])
     }
 
     static func testMergeHandlesDuplicateIDs() throws {

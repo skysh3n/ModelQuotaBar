@@ -188,6 +188,11 @@ public struct QuotaSnapshot: Sendable, Equatable {
     public var remainingDays: Int?
     /// 本次数据的抓取时间。
     public var updatedAt: Date
+    /// 本轮只拿到了部分数据（例如节省计划的账单明细请求超时或被系统挂起）。
+    ///
+    /// 标记为 true 的快照不能整份覆盖旧数据：合并时要保留上次成功抓到的资源包，
+    /// 否则「节省计划剩余」会被这一轮的账户余额顶掉，界面上只剩一个 ¥0.00。
+    public var isPartial: Bool
 
     /// 菜单栏/小组件上显示「剩余多少」时优先采用的主窗口。
     ///
@@ -219,7 +224,8 @@ public struct QuotaSnapshot: Sendable, Equatable {
         resourcePackages: [ResourcePackageInfo]? = nil,
         expiresAt: Date? = nil,
         remainingDays: Int? = nil,
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        isPartial: Bool = false
     ) {
         self.accountLabel = accountLabel
         self.planName = planName
@@ -245,6 +251,7 @@ public struct QuotaSnapshot: Sendable, Equatable {
         self.expiresAt = expiresAt
         self.remainingDays = remainingDays
         self.updatedAt = updatedAt
+        self.isPartial = isPartial
     }
 }
 
@@ -254,7 +261,7 @@ extension QuotaSnapshot: Codable {
     private enum CodingKeys: String, CodingKey {
         case accountLabel, planName, status, isAvailable, windows
         case balance, resourcePackages
-        case expiresAt, remainingDays, updatedAt
+        case expiresAt, remainingDays, updatedAt, isPartial
     }
 
     public init(from decoder: Decoder) throws {
@@ -267,6 +274,7 @@ extension QuotaSnapshot: Codable {
         expiresAt = try container.decodeIfPresent(Date.self, forKey: .expiresAt)
         remainingDays = try container.decodeIfPresent(Int.self, forKey: .remainingDays)
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        isPartial = try container.decodeIfPresent(Bool.self, forKey: .isPartial) ?? false
 
         // 新格式直接带 resourcePackages；旧格式只有 balance 单值，需要包成数组。
         if let packages = try container.decodeIfPresent([ResourcePackageInfo].self, forKey: .resourcePackages),
@@ -292,5 +300,44 @@ extension QuotaSnapshot: Codable {
         try container.encodeIfPresent(expiresAt, forKey: .expiresAt)
         try container.encodeIfPresent(remainingDays, forKey: .remainingDays)
         try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(isPartial, forKey: .isPartial)
+    }
+}
+
+// MARK: - 部分数据的合并
+
+public extension QuotaSnapshot {
+    /// 部分失败的一轮抓取不能整份替换旧快照。
+    ///
+    /// 节省计划的剩余金额要连着翻账单明细才能算出来，请求超时或小组件扩展被系统挂起时
+    /// 这一轮只剩账户余额。若直接用这份残缺数据覆盖，上一次的「节省计划剩余」就被洗掉，
+    /// 卡片和桌面上只剩一个 ¥0.00。只有 `isPartial` 时保留旧快照里这次没取到的资源包；
+    /// 正常结果照常整体替换，避免已经结束的节省计划一直留在界面上。
+    func mergingPartialPackages(from previous: QuotaSnapshot?) -> QuotaSnapshot {
+        guard isPartial, let previous else { return self }
+        var merged = self
+        merged.resourcePackages = ResourcePackageMerge.merge(
+            fresh: resourcePackages,
+            cached: previous.resourcePackages,
+            label: { $0.label })
+        return merged
+    }
+}
+
+/// 按 label 合并两批资源包：沿用缓存的顺序，本轮取到的换成新值，没取到的保留旧值。
+enum ResourcePackageMerge {
+    static func merge<Package>(
+        fresh: [Package],
+        cached: [Package],
+        label: (Package) -> String?
+    ) -> [Package] {
+        var freshByLabel: [String: Package] = [:]
+        for package in fresh {
+            freshByLabel[label(package) ?? ""] = package
+        }
+        let cachedLabels = Set(cached.map { label($0) ?? "" })
+        var merged = cached.map { freshByLabel[label($0) ?? ""] ?? $0 }
+        merged += fresh.filter { !cachedLabels.contains(label($0) ?? "") }
+        return merged
     }
 }
