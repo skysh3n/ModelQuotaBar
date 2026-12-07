@@ -28,6 +28,7 @@ enum VolcengineSigner {
         secretKey: String,
         region: String,
         service: String,
+        contentType: String = "application/json",
         date: Date
     ) -> SignedRequest {
         let shortDate = formatter("yyyyMMdd").string(from: date)
@@ -45,7 +46,7 @@ enum VolcengineSigner {
         let signedHeaders: String
         if isPost {
             canonicalHeaders =
-                "content-type:application/json\n" +
+                "content-type:\(contentType)\n" +
                 "host:\(host)\n" +
                 "x-content-sha256:\(payloadHash)\n" +
                 "x-date:\(longDate)\n"
@@ -88,7 +89,7 @@ enum VolcengineSigner {
             "X-Date": longDate,
         ]
         if isPost {
-            headers["Content-Type"] = "application/json"
+            headers["Content-Type"] = contentType
             headers["X-Content-Sha256"] = payloadHash
         }
 

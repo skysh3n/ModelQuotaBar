@@ -50,14 +50,21 @@ public enum VolcengineProvider: QuotaProvider {
     private static let arkVersion = "2024-01-01"
 
     public static func fetchSnapshot(credential: ProviderCredential) async throws -> QuotaSnapshot {
-        try await fetchSnapshot(credential: credential, session: .shared)
+        try await fetchSnapshot(
+            credential: credential,
+            session: .shared,
+            savingsCacheURL: defaultSavingsCacheURL)
     }
 
     /// 带 session 的版本供单测注入 URLProtocol；生产路径用 `.shared`。
+    ///
+    /// `savingsCacheURL` 为 nil 时不读写节省计划缓存——单测默认不碰共享容器，
+    /// 也就不会因为本机留着一份新鲜缓存而跳过预期的网络请求。
     static func fetchSnapshot(
         credential: ProviderCredential,
         session: URLSession,
-        now: Date = Date()
+        now: Date = Date(),
+        savingsCacheURL: URL? = nil
     ) async throws -> QuotaSnapshot {
         guard credential["accessKeyId"] != nil else {
             throw QuotaError.missingCredential("Access Key ID")
@@ -98,7 +105,8 @@ public enum VolcengineProvider: QuotaProvider {
         async let savingsSummary = fetchSavingsSummary(
             credential: credential,
             session: session,
-            now: now)
+            now: now,
+            cacheURL: savingsCacheURL)
         let (balanceResponse, planResponse, savings) =
             await (balanceOutcome, planOutcome, savingsSummary)
 
@@ -379,7 +387,7 @@ public enum VolcengineProvider: QuotaProvider {
 
     // MARK: - 节省计划
 
-    struct SavingsPlanDetails: Equatable {
+    struct SavingsPlanDetails: Codable, Equatable {
         let total: Double?
         let remaining: Double?
         let deductedThisMonth: Double?
@@ -409,7 +417,247 @@ public enum VolcengineProvider: QuotaProvider {
         }
     }
 
-    /// 查询订阅里的节省计划实例，并按账单抵扣估算剩余金额。
+    // MARK: - 节省计划缓存
+
+    /// 节省计划结果的本地缓存。
+    ///
+    /// 控制台「精简模式」的接口一次就能返回剩余/总额，正常路径不需要缓存。
+    /// 这份缓存只用于接口暂时失败时顶上：总比把卡片上的「节省计划剩余」洗掉、
+    /// 或者退回逐页翻账单要好。
+    struct SavingsPlanCache: Codable, Equatable {
+        var details: SavingsPlanDetails?
+        var fetchedAt: Date
+        /// 缓存属于哪个账号。AK ID 的散列，不落原文；换账号后旧节省计划不能继续显示。
+        var credentialTag: String?
+    }
+
+    /// 缓存文件位置。与小组件共用容器，主应用和扩展都能读写。
+    static var defaultSavingsCacheURL: URL? {
+        SharedStore.containerURL?.appendingPathComponent("volcengine-savings.json")
+    }
+
+    /// 用来判断缓存属于哪个账号。只存散列，不把 AK ID 原文写进缓存文件。
+    static func savingsCredentialTag(_ credential: ProviderCredential) -> String? {
+        credential["accessKeyId"].map(VolcengineSigner.sha256Hex)
+    }
+
+    static func loadSavingsCache(from url: URL?) -> SavingsPlanCache? {
+        guard let url, let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(SavingsPlanCache.self, from: data)
+    }
+
+    static func saveSavingsCache(_ cache: SavingsPlanCache, to url: URL?) {
+        guard let url else { return }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(cache) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    /// 查询节省计划。
+    ///
+    /// 优先用控制台订阅页「精简模式」的同一个接口：一次请求直接返回
+    /// `AvailableAmount` / `TotalAmount`，不用逐页翻账单，点击刷新也能秒回。
+    /// 接口失败时退回上次缓存；连缓存都没有才走旧的账单估算（慢，但能出数）。
+    static func fetchSavingsSummary(
+        credential: ProviderCredential,
+        session: URLSession,
+        now: Date,
+        cacheURL: URL? = nil
+    ) async -> SavingsFetchOutcome {
+        let credentialTag = savingsCredentialTag(credential)
+        do {
+            let details = try await fetchSavingPlansFromConsole(
+                credential: credential,
+                session: session,
+                now: now)
+            saveSavingsCache(
+                SavingsPlanCache(
+                    details: details,
+                    fetchedAt: now,
+                    credentialTag: credentialTag),
+                to: cacheURL)
+            return SavingsFetchOutcome(details: details, incomplete: false)
+        } catch {
+            // 控制台接口这次没查成：有缓存就用上次的数字，别让刷新变慢或把行洗掉。
+            if let cache = loadSavingsCache(from: cacheURL),
+               cache.credentialTag == credentialTag
+            {
+                return SavingsFetchOutcome(details: cache.details, incomplete: false)
+            }
+            // 连缓存都没有才退回逐页账单估算（旧实现）。
+            let outcome = await fetchSavingsSummaryFromNetwork(
+                credential: credential,
+                session: session,
+                now: now)
+            if !outcome.incomplete {
+                saveSavingsCache(
+                    SavingsPlanCache(
+                        details: outcome.details,
+                        fetchedAt: now,
+                        credentialTag: credentialTag),
+                    to: cacheURL)
+            }
+            return outcome
+        }
+    }
+
+    // MARK: - 控制台节省计划接口
+
+    /// 控制台订阅页「精简模式」背后的接口。
+    ///
+    /// 服务名/版本取自费用中心前端的真实请求（`bill_volcano_engine` /
+    /// `2020-01-01`），请求体必须是表单编码。返回的 `AvailableAmount` 就是
+    /// 控制台上 `¥19.06 / ¥80.00` 里的剩余金额，`TotalAmount` 是总额。
+    static func fetchSavingPlansFromConsole(
+        credential: ProviderCredential,
+        session: URLSession,
+        now: Date
+    ) async throws -> SavingsPlanDetails? {
+        var plans: [SavingPlanSummary] = []
+        var offset = 0
+        for _ in 0..<10 {
+            let response = try await callConsoleAPI(
+                credential: credential,
+                action: "ListSavingPlanConsoleAPI",
+                version: "2020-01-01",
+                service: "bill_volcano_engine",
+                form: [("Offset", String(offset)), ("Limit", "10")],
+                session: session,
+                now: now)
+            if let apiError = response.error {
+                throw quotaError(for: apiError)
+            }
+            guard let result = response.result else {
+                throw QuotaError.decoding("节省计划响应里没有 Result")
+            }
+            let rows = result["List"] as? [Any] ?? []
+            plans += rows.compactMap(savingPlanSummary(from:))
+            let total = Int(JSONSearch.number(result["Total"]) ?? 0)
+            offset += rows.count
+            if rows.isEmpty || offset >= total { break }
+        }
+        return combineSavingPlans(plans, now: now)
+    }
+
+    struct SavingPlanSummary: Equatable {
+        var total: Double
+        var available: Double
+        var expiresAt: Date?
+    }
+
+    static func savingPlanSummary(from row: Any) -> SavingPlanSummary? {
+        guard let dict = row as? [String: Any],
+              (JSONSearch.string(dict["Product"]) ?? "")
+                  .caseInsensitiveCompare("AI-SavingsPlans") == .orderedSame,
+              let available = JSONSearch.number(dict["AvailableAmount"]),
+              let total = JSONSearch.number(dict["TotalAmount"])
+                  ?? JSONSearch.number(dict["PromiseAmount"])
+        else { return nil }
+        let expiresAt: Date?
+        if let end = JSONSearch.number(dict["EndTime"]), end > 0 {
+            expiresAt = Date(timeIntervalSince1970: end)
+        } else {
+            expiresAt = nil
+        }
+        return SavingPlanSummary(total: total, available: available, expiresAt: expiresAt)
+    }
+
+    /// 多个节省计划合并成一块（界面只画一行）。过期的不计入总额和剩余。
+    static func combineSavingPlans(
+        _ plans: [SavingPlanSummary],
+        now: Date
+    ) -> SavingsPlanDetails? {
+        let active = plans.filter { $0.expiresAt.map { $0 > now } ?? true }
+        guard !active.isEmpty else { return nil }
+        return SavingsPlanDetails(
+            total: active.reduce(0) { $0 + $1.total },
+            remaining: active.reduce(0) { $0 + $1.available },
+            deductedThisMonth: nil,
+            expiresAt: active.compactMap(\.expiresAt).min())
+    }
+
+    /// 调控制台接口：表单编码的 POST，签名里也要用同样的 content-type。
+    static func callConsoleAPI(
+        credential: ProviderCredential,
+        action: String,
+        version: String,
+        service: String,
+        form: [(String, String)],
+        session: URLSession,
+        now: Date
+    ) async throws -> APIResponse {
+        guard let accessKey = credential["accessKeyId"] else {
+            throw QuotaError.missingCredential("Access Key ID")
+        }
+        guard let secretKey = credential["secretAccessKey"] else {
+            throw QuotaError.missingCredential("Secret Access Key")
+        }
+
+        let contentType = "application/x-www-form-urlencoded"
+        let bodyData = FormEncoding.body(form)
+        let body = String(decoding: bodyData, as: UTF8.self)
+        let signed = VolcengineSigner.sign(
+            method: "POST",
+            host: host,
+            query: [("Action", action), ("Version", version)],
+            body: body,
+            accessKey: accessKey,
+            secretKey: secretKey,
+            region: region,
+            service: service,
+            contentType: contentType,
+            date: now)
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.path = "/"
+        components.percentEncodedQuery = signed.queryString
+        guard let url = components.url else {
+            throw QuotaError.network("无法构造请求地址")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        for (name, value) in signed.headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        request.httpBody = bodyData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let (data, http) = try await ProviderHTTP.send(request, session: session)
+        let status = http?.statusCode
+
+        let object: Any
+        do {
+            object = try ProviderHTTP.jsonObject(from: data)
+        } catch {
+            if let status, !(200..<300).contains(status) {
+                throw QuotaError.network("HTTP \(status)")
+            }
+            throw error
+        }
+        guard let root = object as? [String: Any] else {
+            throw QuotaError.decoding("火山引擎响应不是 JSON 对象")
+        }
+
+        let response = makeResponse(from: root)
+        if let status {
+            if status == 401 || status == 403, response.error == nil {
+                throw QuotaError.invalidCredential("火山引擎拒绝了 Access Key（HTTP \(status)）")
+            }
+            if !(200..<300).contains(status), response.error == nil {
+                throw QuotaError.network("HTTP \(status)")
+            }
+        }
+        return response
+    }
+
+    /// 旧的节省计划估算（实例列表 + 逐月账单），只作为控制台接口不可用时的兜底。
     ///
     /// 费用中心没有「查节省计划剩余额度」的公开接口：
     /// - 实例接口（`ListAvailableInstances`）给出配置编码，例如
@@ -420,7 +668,7 @@ public enum VolcengineProvider: QuotaProvider {
     /// 剩余 = 总额 − 生效期内账单累计抵扣。账单是 T+1 的，结果会比控制台略滞后。
     /// 某一个环节这次没查成时退回能拿到的部分，并把 `incomplete` 标出来，
     /// 由调用方决定不要用这份残缺数据覆盖上次的成功结果。
-    static func fetchSavingsSummary(
+    static func fetchSavingsSummaryFromNetwork(
         credential: ProviderCredential,
         session: URLSession,
         now: Date
