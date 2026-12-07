@@ -234,6 +234,8 @@ enum VolcengineTests {
 enum VolcengineNetworkTests {
     static let suite = TestSuite("火山引擎 · 网络请求", [
         ("并发查余额与套餐并合并", testSuccessCombines),
+        ("节省计划走控制台精简接口", testSavingPlanUsesConsoleAPI),
+        ("控制台接口失败时用缓存顶上", testSavingsFallsBackToCache),
         ("节省计划剩余按实例与账单算出", testSavingsPlanTotalAndRemaining),
         ("账单明细超时时标记部分数据", testSavingsDetailTimeoutMarksPartial),
         ("账单明细无权限时不标记部分数据", testSavingsDetailDeniedNotPartial),
@@ -244,6 +246,102 @@ enum VolcengineNetworkTests {
         ("余额无权限时仍显示套餐", testBalanceDeniedStillShowsPlan),
         ("两边都鉴权失败时报凭据无效", testBothInvalidCredential),
     ])
+
+    /// 控制台「精简模式」的接口一次返回剩余/总额，不应该再去翻账单明细。
+    static func testSavingPlanUsesConsoleAPI() throws {
+        defer { MockURLProtocol.handler = nil }
+        var consoleContentType: String?
+        var requestedBillDetail = false
+        MockURLProtocol.handler = { request in
+            switch action(of: request) {
+            case "QueryBalanceAcct":
+                return response(200, balanceJSON, request)
+            case "GetCodingPlanUsage":
+                return response(200, planEnvelopeJSON, request)
+            case "ListSavingPlanConsoleAPI":
+                consoleContentType = request.value(forHTTPHeaderField: "Content-Type")
+                guard request.httpMethod == "POST" else {
+                    return response(400, "{}", request)
+                }
+                return response(200, savingPlanConsoleJSON, request)
+            case "ListBillDetail":
+                requestedBillDetail = true
+                return response(500, "{}", request)
+            default:
+                return response(404, "{}", request)
+            }
+        }
+
+        let snapshot = try runAsync {
+            try await VolcengineProvider.fetchSnapshot(
+                credential: testCredential,
+                session: mockSession(),
+                now: fixedDate)
+        }
+        try Expect.equal(
+            consoleContentType,
+            "application/x-www-form-urlencoded",
+            "控制台接口要求表单编码")
+        try Expect.isTrue(!requestedBillDetail, "不该再逐页翻账单")
+        try Expect.equal(
+            snapshot.resourcePackages.map(\.label),
+            ["节省计划剩余", "账户可用余额"])
+        let plan = try Expect.notNil(snapshot.resourcePackages.first)
+        try Expect.equal(plan.remaining, 19.061209, accuracy: 1e-9)
+        try Expect.equal(try Expect.notNil(plan.total), 80, accuracy: 1e-9)
+        try Expect.equal(
+            plan.expiresAt,
+            Date(timeIntervalSince1970: 1799135999))
+    }
+
+    /// 控制台接口失败时用上次缓存顶上：刷新仍然快，也不会把节省计划行洗掉。
+    static func testSavingsFallsBackToCache() throws {
+        defer { MockURLProtocol.handler = nil }
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("volcengine-savings-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let cached = VolcengineProvider.SavingsPlanDetails(
+            total: 80,
+            remaining: 12.34,
+            deductedThisMonth: nil,
+            expiresAt: nil)
+        VolcengineProvider.saveSavingsCache(
+            VolcengineProvider.SavingsPlanCache(
+                details: cached,
+                fetchedAt: fixedDate,
+                credentialTag: VolcengineProvider.savingsCredentialTag(testCredential)),
+            to: cacheURL)
+
+        var requestedBillDetail = false
+        MockURLProtocol.handler = { request in
+            switch action(of: request) {
+            case "QueryBalanceAcct":
+                return response(200, balanceJSON, request)
+            case "GetCodingPlanUsage":
+                return response(200, planEnvelopeJSON, request)
+            case "ListSavingPlanConsoleAPI":
+                return response(500, "{}", request)
+            case "ListBillDetail":
+                requestedBillDetail = true
+                return response(500, "{}", request)
+            default:
+                return response(404, "{}", request)
+            }
+        }
+
+        let snapshot = try runAsync {
+            try await VolcengineProvider.fetchSnapshot(
+                credential: testCredential,
+                session: mockSession(),
+                now: fixedDate,
+                savingsCacheURL: cacheURL)
+        }
+        try Expect.isTrue(!requestedBillDetail, "有缓存时不该退回账单估算")
+        let plan = try Expect.notNil(
+            snapshot.resourcePackages.first { $0.label == "节省计划剩余" })
+        try Expect.equal(plan.remaining, 12.34, accuracy: 1e-9)
+        try Expect.equal(try Expect.notNil(plan.total), 80, accuracy: 1e-9)
+    }
 
     static func testSuccessCombines() throws {
         defer { MockURLProtocol.handler = nil }
@@ -580,6 +678,32 @@ enum VolcengineNetworkTests {
             "Product": "ECS",
             "ConfigurationCode": "ecs.g7.large",
             "Status": "Running"
+          }
+        ]
+      }
+    }
+    """
+
+    /// 控制台「精简模式」接口的真实响应结构（金额是字符串，EndTime 是秒级时间戳）。
+    private static let savingPlanConsoleJSON = """
+    {
+      "ResponseMetadata": {"RequestId":"r5","Action":"ListSavingPlanConsoleAPI","Version":"2020-01-01","Service":"bill_volcano_engine","Region":"cn-beijing"},
+      "Result": {
+        "Limit": 10,
+        "Offset": 0,
+        "Total": 1,
+        "List": [
+          {
+            "Product": "AI-SavingsPlans",
+            "InstanceNo": "Spn-TEST",
+            "ConfigurationCode": "AI_SavingsPlans_pack_80_1m",
+            "ConfigurationName": "AI节省计划-递减型-80元-1个月",
+            "PromiseAmount": "80.00",
+            "AvailableAmount": "19.061209",
+            "TotalAmount": "80.000000",
+            "Status": 1,
+            "BeginTime": 1796459676,
+            "EndTime": 1799135999
           }
         ]
       }
